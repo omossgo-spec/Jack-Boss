@@ -1,0 +1,353 @@
+local src = [====[
+repeat task.wait(0.5) until game:IsLoaded()
+task.wait(2.5)
+local Players, Workspace, TeleportService, HttpService, TweenService, ReplicatedStorage, VirtualUser, GuiService, VirtualInputManager, RunService =
+	game:GetService("Players"), game:GetService("Workspace"), game:GetService("TeleportService"), game:GetService("HttpService"),
+	game:GetService("TweenService"), game:GetService("ReplicatedStorage"), game:GetService("VirtualUser"), game:GetService("GuiService"),
+	game:GetService("VirtualInputManager"), game:GetService("RunService")
+local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+local SkillAction = ReplicatedStorage:FindFirstChild("Chest") and ReplicatedStorage.Chest:FindFirstChild("Remotes")
+	and ReplicatedStorage.Chest.Remotes:FindFirstChild("Functions") and ReplicatedStorage.Chest.Remotes.Functions:FindFirstChild("SkillAction")
+local STATE_FILE, TARGET_BOSS_NAME, ATTACK_DELAY, BOSS_SPAWN_INTERVAL = "JackBossV2State.json", "Jack o lantern", 0.25, 3600
+local HOLD_BEFORE_HOUR_SEC, POST_HOUR_WAIT_SEC, MIN_FREE_SLOTS, REFRESH_COOLDOWN, SKIP_SAME_ROW_SEC, SCROLL_STEPS, SCROLL_PAUSE = 300, 15, 1, 5.5, 45.0, 6, 0.20
+local SKILL_KEYS = { Enum.KeyCode.Z, Enum.KeyCode.X, Enum.KeyCode.C, Enum.KeyCode.V, Enum.KeyCode.E, Enum.KeyCode.B }
+local SKILL_STEP_DELAY, SKILL_CYCLE_DELAY = 0.35, 1.2
+local sessionToken = tick()
+getgenv().JB_SESSION = sessionToken
+local function LoadSavedState()
+	if type(getgenv().JB_SavedState) == "table" then return getgenv().JB_SavedState end
+	local st = { weapon = nil, isNone = false, autoEnabled = true, autoAttack = true, autoSkills = true }
+	if isfile and readfile and isfile(STATE_FILE) then
+		local ok, raw = pcall(readfile, STATE_FILE)
+		if ok and type(raw) == "string" and raw ~= "" then
+			local dOk, tbl = pcall(HttpService.JSONDecode, HttpService, raw)
+			if dOk and type(tbl) == "table" then
+				st.isNone = (tbl.isNone == true)
+				if not st.isNone and type(tbl.weapon) == "string" and tbl.weapon ~= "" then st.weapon = tbl.weapon end
+				if type(tbl.autoEnabled) == "boolean" then st.autoEnabled = tbl.autoEnabled end
+				if type(tbl.autoAttack) == "boolean" then st.autoAttack = tbl.autoAttack end
+				if type(tbl.autoSkills) == "boolean" then st.autoSkills = tbl.autoSkills end
+			end
+		end
+	end
+	return st
+end
+local stRef = LoadSavedState()
+local selectedToolName = (not stRef.isNone and type(stRef.weapon) == "string" and stRef.weapon ~= "") and stRef.weapon or nil
+local forceNoWeapon = (stRef.isNone == true)
+local isAutoEnabled = (type(stRef.autoEnabled) == "boolean") and stRef.autoEnabled or true
+local isAutoAttack = (type(stRef.autoAttack) == "boolean") and stRef.autoAttack or true
+local isAutoSkills = (type(stRef.autoSkills) == "boolean") and stRef.autoSkills or true
+local isHopping, isDropdownOpen, bossSeenInServer, forceHopAfterKill, postHourClock = false, false, false, false, nil
+local lastRefreshClock, lastOpenTryClock, cachedBrowserSelfAge, cachedBrowserClock = 0, 0, nil, 0
+local skillCache, recentlyTried, followConn = {}, {}, nil
+local function SyncSavedState()
+	local payload = { weapon = selectedToolName, isNone = forceNoWeapon, autoEnabled = isAutoEnabled, autoAttack = isAutoAttack, autoSkills = isAutoSkills }
+	getgenv().JB_SavedState = payload
+	if writefile then pcall(writefile, STATE_FILE, HttpService:JSONEncode(payload)) end
+end
+SyncSavedState()
+local function QueueSelfForHop()
+	SyncSavedState()
+	local qf = (syn and syn.queue_on_teleport) or queue_on_teleport or (fluxus and fluxus.queue_on_teleport)
+	if qf and type(getgenv().JB_FullScript) == "string" and #getgenv().JB_FullScript > 100 then pcall(qf, getgenv().JB_FullScript) end
+end
+local function GetRealServerAge()
+	if cachedBrowserSelfAge and (os.clock() - cachedBrowserClock) <= 20 then return cachedBrowserSelfAge + (os.clock() - cachedBrowserClock) end
+	return Workspace.DistributedGameTime or 0
+end
+local function GetBossRemainingSec() local age = GetRealServerAge(); if age <= 0 then return BOSS_SPAWN_INTERVAL end; local r = age % BOSS_SPAWN_INTERVAL; return (r == 0) and 0 or (BOSS_SPAWN_INTERVAL - r) end
+local function FmtTime(s) s = math.max(0, math.floor(s)); return string.format("%dน. %02dวิ.", math.floor(s / 60), s % 60) end
+if PlayerGui:FindFirstChild("BossTimerGui") then PlayerGui.BossTimerGui:Destroy() end
+local function Corner(p, r) local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, r); c.Parent = p end
+local function MakeBtn(p, y, h, bg, txt) local b = Instance.new("TextButton"); b.Size = UDim2.new(0.92,0,0,h); b.Position = UDim2.new(0.04,0,0,y); b.BackgroundColor3 = bg; b.BorderSizePixel = 0; b.TextColor3 = Color3.new(1,1,1); b.Font = Enum.Font.GothamBold; b.TextSize = 12; b.TextTruncate = Enum.TextTruncate.AtEnd; b.Text = txt; b.Parent = p; Corner(b, 7); return b end
+local ScreenGui = Instance.new("ScreenGui"); ScreenGui.Name = "BossTimerGui"; ScreenGui.ResetOnSpawn = false; ScreenGui.Parent = PlayerGui
+local MainFrame = Instance.new("Frame"); MainFrame.Size = UDim2.new(0,270,0,254); MainFrame.Position = UDim2.new(0.5,-135,0.05,0); MainFrame.BackgroundColor3 = Color3.fromRGB(25,25,30); MainFrame.BorderSizePixel = 0; MainFrame.Active = true; MainFrame.Draggable = true; MainFrame.Parent = ScreenGui; Corner(MainFrame, 10)
+local TitleLabel = Instance.new("TextLabel"); TitleLabel.Size = UDim2.new(1,0,0,24); TitleLabel.Position = UDim2.new(0,0,0,4); TitleLabel.BackgroundTransparency = 1; TitleLabel.Text = "🎃 Jack o lantern [Lv. 10000]"; TitleLabel.TextColor3 = Color3.fromRGB(255,165,0); TitleLabel.Font = Enum.Font.GothamBold; TitleLabel.TextSize = 14; TitleLabel.Parent = MainFrame
+local TimerLabel = Instance.new("TextLabel"); TimerLabel.Size = UDim2.new(1,-12,0,20); TimerLabel.Position = UDim2.new(0,6,0,26); TimerLabel.BackgroundTransparency = 1; TimerLabel.Text = "กำลังคำนวณเวลาเซิร์ฟ..."; TimerLabel.TextColor3 = Color3.fromRGB(255,220,120); TimerLabel.Font = Enum.Font.GothamSemibold; TimerLabel.TextSize = 11; TimerLabel.Parent = MainFrame
+local StatusLabel = Instance.new("TextLabel"); StatusLabel.Size = UDim2.new(1,-12,0,24); StatusLabel.Position = UDim2.new(0,6,0,46); StatusLabel.BackgroundTransparency = 1; StatusLabel.Text = "กำลังโหลดตัวละคร..."; StatusLabel.TextColor3 = Color3.new(1,1,1); StatusLabel.Font = Enum.Font.GothamSemibold; StatusLabel.TextSize = 12; StatusLabel.TextWrapped = true; StatusLabel.Parent = MainFrame
+local ToggleBox = Instance.new("Frame"); ToggleBox.Size = UDim2.new(0.92,0,0,34); ToggleBox.Position = UDim2.new(0.04,0,0,76); ToggleBox.BackgroundColor3 = Color3.fromRGB(35,35,42); ToggleBox.BorderSizePixel = 0; ToggleBox.Parent = MainFrame; Corner(ToggleBox, 8)
+local ModeLabel = Instance.new("TextLabel"); ModeLabel.Size = UDim2.new(0.65,0,1,0); ModeLabel.Position = UDim2.new(0.05,0,0,0); ModeLabel.BackgroundTransparency = 1; ModeLabel.Text = "ออโต้ฟาร์ม + Browser"; ModeLabel.TextColor3 = Color3.fromRGB(80,255,130); ModeLabel.Font = Enum.Font.GothamBold; ModeLabel.TextSize = 12; ModeLabel.TextXAlignment = Enum.TextXAlignment.Left; ModeLabel.Parent = ToggleBox
+local SwitchBg = Instance.new("TextButton"); SwitchBg.Size = UDim2.new(0,50,0,24); SwitchBg.Position = UDim2.new(1,-56,0.5,-12); SwitchBg.BackgroundColor3 = isAutoEnabled and Color3.fromRGB(40,185,95) or Color3.fromRGB(80,80,90); SwitchBg.Text = ""; SwitchBg.AutoButtonColor = false; SwitchBg.Parent = ToggleBox; Corner(SwitchBg, 999)
+local SwitchKnob = Instance.new("Frame"); SwitchKnob.Size = UDim2.new(0,18,0,18); SwitchKnob.Position = isAutoEnabled and UDim2.new(1,-21,0.5,-9) or UDim2.new(0,3,0.5,-9); SwitchKnob.BackgroundColor3 = Color3.new(1,1,1); SwitchKnob.BorderSizePixel = 0; SwitchKnob.Parent = SwitchBg; Corner(SwitchKnob, 999)
+local DropdownBtn = MakeBtn(MainFrame, 118, 34, Color3.fromRGB(38,38,48), "อาวุธ: " .. (selectedToolName or "ไม่ถืออาวุธ (ว่าง)") .. "  ▼")
+local AttackToggleBtn = MakeBtn(MainFrame, 160, 34, isAutoAttack and Color3.fromRGB(45,150,85) or Color3.fromRGB(155,48,56), isAutoAttack and "กดตี: เปิด" or "กดตี: ปิด")
+local SkillToggleBtn = MakeBtn(MainFrame, 202, 34, isAutoSkills and Color3.fromRGB(55,120,210) or Color3.fromRGB(120,60,65), isAutoSkills and "สกิล ZXCVEB: เปิด" or "สกิล ZXCVEB: ปิด")
+local ListPopup = Instance.new("Frame"); ListPopup.Size = UDim2.new(1,0,0,150); ListPopup.Position = UDim2.new(0,0,1,6); ListPopup.BackgroundColor3 = Color3.fromRGB(24,24,30); ListPopup.BorderSizePixel = 0; ListPopup.Visible = false; ListPopup.Parent = MainFrame; Corner(ListPopup, 10)
+local ScrollFrame = Instance.new("ScrollingFrame"); ScrollFrame.Size = UDim2.new(1,-12,1,-12); ScrollFrame.Position = UDim2.new(0,6,0,6); ScrollFrame.BackgroundTransparency = 1; ScrollFrame.BorderSizePixel = 0; ScrollFrame.ScrollBarThickness = 4; ScrollFrame.CanvasSize = UDim2.new(0,0,0,0); ScrollFrame.Parent = ListPopup
+local ListLayout = Instance.new("UIListLayout"); ListLayout.Padding = UDim.new(0,5); ListLayout.SortOrder = Enum.SortOrder.LayoutOrder; ListLayout.Parent = ScrollFrame
+ListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function() ScrollFrame.CanvasSize = UDim2.new(0,0,0,ListLayout.AbsoluteContentSize.Y + 6) end)
+local function SyncSwitch(inst)
+	local ti = TweenInfo.new(inst and 0 or 0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	TweenService:Create(SwitchBg, ti, { BackgroundColor3 = isAutoEnabled and Color3.fromRGB(40,185,95) or Color3.fromRGB(80,80,90) }):Play()
+	TweenService:Create(SwitchKnob, ti, { Position = isAutoEnabled and UDim2.new(1,-21,0.5,-9) or UDim2.new(0,3,0.5,-9) }):Play()
+	ModeLabel.TextColor3 = isAutoEnabled and Color3.fromRGB(80,255,130) or Color3.fromRGB(220,220,220)
+end
+SyncSwitch(true)
+SwitchBg.MouseButton1Click:Connect(function() isAutoEnabled = not isAutoEnabled; SyncSwitch(false); SyncSavedState() end)
+local function FindToolByName(name)
+	if not name or name == "" then return nil end; local lo = string.lower(name)
+	for _, r in ipairs({ LocalPlayer.Character, LocalPlayer:FindFirstChild("Backpack") }) do
+		if r then for _, o in ipairs(r:GetDescendants()) do if o:IsA("Tool") and (o.Name == name or string.lower(o.Name) == lo) then return o end end end
+	end
+end
+local function EquipSelectedWeapon()
+	if forceNoWeapon or not selectedToolName then return nil end
+	local ch = LocalPlayer.Character; local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if not (ch and hum and hum.Health > 0) then return nil end
+	local t = FindToolByName(selectedToolName)
+	if t then if t.Parent ~= ch then pcall(function() hum:EquipTool(t) end) end; return ch:FindFirstChildOfClass("Tool") or t end
+end
+local function ApplyWeaponChoice(newName, isEmpty)
+	if isEmpty then selectedToolName, forceNoWeapon = nil, true else selectedToolName, forceNoWeapon = newName, false end
+	SyncSavedState()
+	DropdownBtn.Text = "อาวุธ: " .. (selectedToolName or "ไม่ถืออาวุธ (ว่าง)") .. "  " .. (isDropdownOpen and "▲" or "▼")
+	if not forceNoWeapon and selectedToolName then task.spawn(function() for _ = 1, 8 do if EquipSelectedWeapon() then break end; task.wait(0.25) end end) end
+end
+local function TriggerAttack(tool)
+	if forceNoWeapon or not selectedToolName or not tool then return end
+	local ch = LocalPlayer.Character; local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if not (ch and hum and hum.Health > 0) then return end
+	if tool.Parent ~= ch then pcall(function() hum:EquipTool(tool) end); task.wait(0.05) end
+	if SkillAction and SkillAction:IsA("RemoteFunction") then
+		if not skillCache[tool.Name] then
+			local m = string.lower((tool.ToolTip or "") .. " " .. tostring(tool:GetAttribute("Type") or tool:GetAttribute("Category") or ""))
+			local p = string.find(m, "fruit") and "DF" or (string.find(m, "combat") or string.find(m, "melee")) and "FS" or "SW"
+			skillCache[tool.Name] = p .. "_" .. tool.Name .. "_M1"
+		end
+		task.spawn(function() pcall(SkillAction.InvokeServer, SkillAction, skillCache[tool.Name]) end)
+	end
+	pcall(tool.Activate, tool)
+	pcall(function() local cam = Workspace.CurrentCamera; local c = cam and Vector2.new(cam.ViewportSize.X*0.5, cam.ViewportSize.Y*0.5) or Vector2.new(0,0); VirtualUser:CaptureController(); VirtualUser:ClickButton1(c) end)
+end
+local function PressSkillKey(kc)
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(true, kc, false, game)
+		task.wait(0.04)
+		VirtualInputManager:SendKeyEvent(false, kc, false, game)
+	end)
+end
+local function AddChoice(ord, txt, act, fn) local b = Instance.new("TextButton"); b.LayoutOrder = ord; b.Size = UDim2.new(1,-6,0,30); b.BackgroundColor3 = act and Color3.fromRGB(45,145,85) or Color3.fromRGB(46,46,58); b.BorderSizePixel = 0; b.TextColor3 = Color3.new(1,1,1); b.Font = Enum.Font.GothamBold; b.TextSize = 12; b.TextTruncate = Enum.TextTruncate.AtEnd; b.Text = txt; b.Parent = ScrollFrame; Corner(b, 6); b.MouseButton1Click:Connect(fn) end
+local function RebuildDropdown()
+	for _, ch in ipairs(ScrollFrame:GetChildren()) do if ch:IsA("TextButton") then ch:Destroy() end end; ScrollFrame.CanvasPosition = Vector2.new(0,0)
+	AddChoice(1, "ไม่ถืออาวุธ (ว่าง)", forceNoWeapon or selectedToolName == nil, function() ApplyWeaponChoice(nil, true); isDropdownOpen, ListPopup.Visible = false, false; DropdownBtn.Text = "อาวุธ: ไม่ถืออาวุธ (ว่าง)  ▼" end)
+	local ord, cnt, seen = 2, 0, {}
+	for _, r in ipairs({ LocalPlayer:FindFirstChild("Backpack"), LocalPlayer.Character }) do
+		if r then for _, o in ipairs(r:GetDescendants()) do if o:IsA("Tool") and not seen[o.Name] then
+			seen[o.Name] = true; cnt += 1; local tName = o.Name
+			AddChoice(ord, tName, (not forceNoWeapon) and selectedToolName == tName, function() ApplyWeaponChoice(tName, false); isDropdownOpen, ListPopup.Visible = false, false; DropdownBtn.Text = "อาวุธ: " .. tName .. "  ▼" end)
+			ord += 1; if cnt >= 6 then return end
+		end end end
+	end
+end
+DropdownBtn.MouseButton1Click:Connect(function() isDropdownOpen = not isDropdownOpen; if isDropdownOpen then RebuildDropdown() end; ListPopup.Visible = isDropdownOpen; DropdownBtn.Text = "อาวุธ: " .. (selectedToolName or "ไม่ถืออาวุธ (ว่าง)") .. "  " .. (isDropdownOpen and "▲" or "▼") end)
+AttackToggleBtn.MouseButton1Click:Connect(function() isAutoAttack = not isAutoAttack; AttackToggleBtn.BackgroundColor3 = isAutoAttack and Color3.fromRGB(45,150,85) or Color3.fromRGB(155,48,56); AttackToggleBtn.Text = isAutoAttack and "กดตี: เปิด" or "กดตี: ปิด"; SyncSavedState() end)
+SkillToggleBtn.MouseButton1Click:Connect(function() isAutoSkills = not isAutoSkills; SkillToggleBtn.BackgroundColor3 = isAutoSkills and Color3.fromRGB(55,120,210) or Color3.fromRGB(120,60,65); SkillToggleBtn.Text = isAutoSkills and "สกิล ZXCVEB: เปิด" or "สกิล ZXCVEB: ปิด"; SyncSavedState() end)
+local function GetBossStatus()
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj:IsA("Model") and string.find(string.lower(obj.Name), string.lower(TARGET_BOSS_NAME), 1, true) then
+			local hum = obj:FindFirstChildOfClass("Humanoid")
+			if hum then if hum.Health > 0 then return "ALIVE", obj else return "DEAD", obj end end
+		end
+	end
+	return "NONE", nil
+end
+local function GetBossModel() local st, m = GetBossStatus(); return (st == "ALIVE") and m or nil end
+local function StopFollowBoss()
+	if followConn then followConn:Disconnect(); followConn = nil end
+	local ch = LocalPlayer.Character; local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if hum then pcall(function() hum.PlatformStand = false end) end
+end
+local function StartFollowBossProne(bossModel)
+	if followConn then return end
+	followConn = RunService.Heartbeat:Connect(function()
+		if not isAutoEnabled or getgenv().JB_SESSION ~= sessionToken then StopFollowBoss(); return end
+		local st, cur = GetBossStatus(); local tgt = (st == "ALIVE" and cur) or bossModel
+		if not tgt or not tgt.Parent then StopFollowBoss(); return end
+		local ch = LocalPlayer.Character; local hum = ch and ch:FindFirstChildOfClass("Humanoid"); local mr = ch and ch:FindFirstChild("HumanoidRootPart")
+		local br = tgt:FindFirstChild("HumanoidRootPart") or tgt.PrimaryPart or tgt:FindFirstChildWhichIsA("BasePart")
+		if ch and hum and mr and br and hum.Health > 0 then
+			pcall(function() hum.PlatformStand = true; mr.AssemblyLinearVelocity = Vector3.zero; mr.AssemblyAngularVelocity = Vector3.zero; local basePos = br.CFrame * CFrame.new(0, 2.5, 5.5); mr.CFrame = CFrame.lookAt(basePos.Position, br.Position) * CFrame.Angles(math.rad(-85), 0, 0) end)
+		end
+	end)
+end
+local function ParseTimeSec(str)
+	if type(str) ~= "string" then return nil end
+	local d, h, m, s = string.match(str, "(%d+)d%s+(%d+):(%d+):(%d+)"); if d then return (tonumber(d) * 86400) + (tonumber(h) * 3600) + (tonumber(m) * 60) + tonumber(s) end
+	h, m, s = string.match(str, "(%d+):(%d+):(%d+)"); if h then return (tonumber(h) * 3600) + (tonumber(m) * 60) + tonumber(s) end
+end
+local function IsReallyVisible(obj) local cur = obj; while cur and cur ~= PlayerGui do if (cur:IsA("GuiObject") and not cur.Visible) or (cur:IsA("ScreenGui") and not cur.Enabled) then return false end; cur = cur.Parent end; return true end
+local function FireButtonAllWays(btn, fallbackLabel)
+	local t = btn or fallbackLabel; if not t then return false end
+	if btn and btn:IsA("GuiButton") and getconnections then pcall(function() for _, cn in ipairs(getconnections(btn.MouseButton1Click)) do task.spawn(cn.Fire, cn) end; for _, cn in ipairs(getconnections(btn.Activated)) do task.spawn(cn.Fire, cn) end end) end
+	if t:IsA("GuiObject") and t.AbsolutePosition and t.AbsoluteSize then local ins = GuiService:GetGuiInset(); local x, y = t.AbsolutePosition.X + (t.AbsoluteSize.X * 0.5), t.AbsolutePosition.Y + (t.AbsoluteSize.Y * 0.5) + ins.Y; pcall(function() VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1); task.wait(0.03); VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1) end) end
+	return true
+end
+TeleportService.TeleportInitFailed:Connect(function(p) if p == LocalPlayer and getgenv().JB_SESSION == sessionToken then isHopping = false; StatusLabel.Text = "⚠️ ย้ายห้องพลาด ข้ามไปหาห้องอื่น..."; StatusLabel.TextColor3 = Color3.fromRGB(255, 170, 50) end end)
+local function IsBrowserOpen()
+	for _, o in ipairs(PlayerGui:GetDescendants()) do if o:IsA("TextLabel") and IsReallyVisible(o) and string.find(string.lower(tostring(o.Text or "")), "server browser", 1, true) then return true end end; return false
+end
+local function EnsureBrowserOpen()
+	if IsBrowserOpen() then return true end
+	for _, g in ipairs(PlayerGui:GetChildren()) do
+		if g:IsA("ScreenGui") and g.Name ~= "BossTimerGui" then
+			for _, d in ipairs(g:GetDescendants()) do
+				if d:IsA("TextLabel") and string.find(string.lower(tostring(d.Text or "")), "server browser", 1, true) then
+					g.Enabled = true; local c = d.Parent; for _ = 1, 7 do if c and c:IsA("GuiObject") then c.Visible = true; c = c.Parent else break end end; if IsBrowserOpen() then return true end
+				end
+			end
+		end
+	end
+	if (os.clock() - lastOpenTryClock) >= 1.2 then
+		lastOpenTryClock = os.clock(); local globeCandidate = nil
+		for _, o in ipairs(PlayerGui:GetDescendants()) do
+			if o:IsA("GuiButton") and IsReallyVisible(o) and not o:IsDescendantOf(ScreenGui) then
+				local tx = string.lower(o.Name .. " " .. (o:IsA("TextButton") and o.Text or ""))
+				if string.find(tx, "server", 1, true) or string.find(tx, "browser", 1, true) or string.find(tx, "globe", 1, true) then FireButtonAllWays(o); return IsBrowserOpen() end
+				local p, s = o.AbsolutePosition, o.AbsoluteSize
+				if s.X >= 18 and s.X <= 42 and s.Y >= 18 and s.Y <= 42 and p.X >= 150 and p.X <= 340 and p.Y >= 60 and p.Y <= 170 then
+					if not globeCandidate or p.X > globeCandidate.AbsolutePosition.X then globeCandidate = o end
+				end
+			end
+		end
+		if globeCandidate then FireButtonAllWays(globeCandidate) end
+	end
+	return IsBrowserOpen()
+end
+local function FindReadyRefreshBtn() for _, o in ipairs(PlayerGui:GetDescendants()) do if (o:IsA("TextButton") or o:IsA("TextLabel")) and IsReallyVisible(o) and string.lower(string.gsub(tostring(o.Text or ""), "%s+", "")) == "refresh" then return o:IsA("GuiButton") and o or o:FindFirstAncestorWhichIsA("GuiButton"), o end end end
+local function FindServerListScroll() local best, sc = nil, 0; for _, o in ipairs(PlayerGui:GetDescendants()) do if o:IsA("ScrollingFrame") and not o:IsDescendantOf(ScreenGui) and IsReallyVisible(o) then local n = 0; for _, d in ipairs(o:GetDescendants()) do if d:IsA("TextLabel") and ParseTimeSec(tostring(d.Text or "")) then n += 1 end end; if n > sc then sc = n; best = o end end end; return best end
+local function InspectServerRow(lbl)
+	local dBtn = lbl:FindFirstAncestorWhichIsA("GuiButton"); local row = dBtn or lbl.Parent; local cur = lbl.Parent
+	for _ = 1, 4 do if not cur or cur == PlayerGui or cur:IsA("ScrollingFrame") then break end; for _, d in ipairs(cur:GetDescendants()) do if d:IsA("TextLabel") and string.match(tostring(d.Text or ""), "%d+%s*/%s*%d+") then row = cur; break end end; if row == cur then break end; cur = cur.Parent end
+	if not row then return nil end
+	local mine, full, sid, namePart, btn = false, false, nil, "", (row:IsA("GuiButton") and row or dBtn)
+	for _, d in ipairs(row:GetDescendants()) do
+		if d:IsA("TextLabel") then local t = tostring(d.Text or ""); local lo = string.lower(t); if string.find(lo, "your server", 1, true) then mine = true end; local idm = string.match(t, "#(%d+)"); if idm then sid = idm end; local pn, pm = string.match(t, "(%d+)%s*/%s*(%d+)"); if pn and pm and (tonumber(pm) - tonumber(pn)) < MIN_FREE_SLOTS then full = true end; if not ParseTimeSec(t) and not string.match(t, "%d+%s*/%s*%d+") and #t > 2 then namePart = namePart .. "_" .. t end
+		elseif (d:IsA("TextButton") or d:IsA("ImageButton")) and not btn then local lo = string.lower(d.Name .. " " .. (d:IsA("TextButton") and d.Text or "")); if not string.find(lo, "refresh", 1, true) and not string.find(lo, "search", 1, true) then btn = d end end
+	end
+	return { btn = btn, label = lbl, rowKey = sid or (namePart ~= "" and namePart) or tostring(row), isYourServer = mine, isFull = full }
+end
+local function ShouldHoldCurrentServer(sec)
+	if forceHopAfterKill or not sec or sec <= 0 then return false end
+	local rem = sec % 3600; local toNextHour = (rem == 0) and 0 or (3600 - rem)
+	if toNextHour <= HOLD_BEFORE_HOUR_SEC then postHourClock = nil; return true, toNextHour end
+	if sec >= 3600 and rem <= POST_HOUR_WAIT_SEC then postHourClock = postHourClock or os.clock(); if (os.clock() - postHourClock) <= POST_HOUR_WAIT_SEC then return true, 0 end end
+	return false
+end
+local function ScanBestServerInView(prevBest)
+	local best, holdCurrent, currentTimeStr, now = prevBest, false, nil, os.clock()
+	for _, o in ipairs(PlayerGui:GetDescendants()) do
+		if o:IsA("TextLabel") and not o:IsDescendantOf(ScreenGui) and IsReallyVisible(o) then
+			local raw = tostring(o.Text or "")
+			if not string.find(string.lower(raw), "servertime", 1, true) then
+				local sec = ParseTimeSec(raw)
+				if sec and sec > 0 then
+					local rem = sec % 3600; local toNextHour = (rem == 0) and 0 or (3600 - rem); local inf = InspectServerRow(o)
+					if inf then
+						if inf.isYourServer then cachedBrowserSelfAge, cachedBrowserClock = sec, os.clock(); if ShouldHoldCurrentServer(sec) then holdCurrent, currentTimeStr = true, raw end
+						elseif toNextHour <= HOLD_BEFORE_HOUR_SEC and not inf.isFull then
+							if not recentlyTried[inf.rowKey] or (now - recentlyTried[inf.rowKey]) >= SKIP_SAME_ROW_SEC then
+								if not best or toNextHour < best.secToNextHour then best = { text = raw, secToNextHour = toNextHour, btn = inf.btn, label = inf.label, rowKey = inf.rowKey } end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return holdCurrent, currentTimeStr, best
+end
+local function AutoScrollAndFind()
+	local sf = FindServerListScroll(); if sf then pcall(function() sf.CanvasPosition = Vector2.new(sf.CanvasPosition.X, 0) end); task.wait(0.08) end
+	local hold, curT, best = ScanBestServerInView(nil); if hold then return true, curT, nil end
+	if sf then
+		local maxY = math.max(0, sf.AbsoluteCanvasSize.Y - sf.AbsoluteWindowSize.Y)
+		if maxY > 5 then
+			for i = 1, SCROLL_STEPS do
+				if GetBossModel() or not isAutoEnabled or getgenv().JB_SESSION ~= sessionToken then return false, nil, nil end
+				pcall(function() sf.CanvasPosition = Vector2.new(sf.CanvasPosition.X, maxY * (i / SCROLL_STEPS)) end)
+				task.wait(SCROLL_PAUSE); hold, curT, best = ScanBestServerInView(best); if hold then return true, curT, nil end
+			end
+			pcall(function() sf.CanvasPosition = Vector2.new(sf.CanvasPosition.X, 0) end)
+		end
+	end
+	return false, nil, best
+end
+local function HopServer()
+	if isHopping or not isAutoEnabled or getgenv().JB_SESSION ~= sessionToken then return end
+	SyncSavedState(); isHopping = true
+	local staySelf, leftSelf = ShouldHoldCurrentServer(GetRealServerAge())
+	if staySelf then StatusLabel.Text = string.format("🎯 ห้องนี้ใกล้ครบ 1 ชม. (อีก ~%d วิ.) รอบอสเกิด!", math.floor(leftSelf or 0)); StatusLabel.TextColor3 = Color3.fromRGB(255, 220, 90); task.wait(1.0); isHopping = false; return end
+	if not EnsureBrowserOpen() then StatusLabel.Text = "⚠️ กำลังเปิดหน้า Server Browser..."; StatusLabel.TextColor3 = Color3.fromRGB(255, 180, 70); task.wait(0.6); isHopping = false; return end
+	StatusLabel.Text = forceHopAfterKill and "💀 บอสตายแล้ว! กำลังหาห้องใหม่..." or "🔍 เลื่อนหาห้องใกล้ครบ 1 ชม..."; StatusLabel.TextColor3 = Color3.fromRGB(100, 180, 255)
+	local hold, curT, target = AutoScrollAndFind()
+	if GetBossModel() or not isAutoEnabled or getgenv().JB_SESSION ~= sessionToken then isHopping = false; return end
+	if hold then StatusLabel.Text = "⏳ ห้องนี้ (" .. tostring(curT) .. ") รอบอสเกิด!"; StatusLabel.TextColor3 = Color3.fromRGB(255, 220, 90); task.wait(1.2); isHopping = false; return end
+	if target then
+		recentlyTried[target.rowKey] = os.clock(); QueueSelfForHop(); task.wait(0.15)
+		StatusLabel.Text = "🚀 เข้าห้อง " .. target.text .. " (เหลือ " .. math.floor(target.secToNextHour / 60) .. "น.)"; StatusLabel.TextColor3 = Color3.fromRGB(80, 255, 130)
+		FireButtonAllWays(target.btn, target.label); task.wait(0.08); FireButtonAllWays(target.btn, target.label); task.wait(2.2); isHopping = false; return
+	end
+	if (os.clock() - lastRefreshClock) >= REFRESH_COOLDOWN then
+		local rb, rl = FindReadyRefreshBtn(); if rb or rl then lastRefreshClock = os.clock(); StatusLabel.Text = "🔄 กด Refresh หาห้องใหม่..."; StatusLabel.TextColor3 = Color3.fromRGB(120, 190, 255); FireButtonAllWays(rb, rl) end
+	else
+		StatusLabel.Text = string.format("⏳ รอ Refresh %.1f วิ...", math.max(0.1, REFRESH_COOLDOWN - (os.clock() - lastRefreshClock))); StatusLabel.TextColor3 = Color3.fromRGB(220, 220, 140)
+	end
+	task.wait(0.25); isHopping = false
+end
+task.spawn(function()
+	if not LocalPlayer.Character then LocalPlayer.CharacterAdded:Wait() end
+	local bp = LocalPlayer:WaitForChild("Backpack", 15)
+	for _ = 1, 25 do if (bp and #bp:GetChildren() > 0) or (LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Tool")) then break end; task.wait(0.4) end
+	if not forceNoWeapon and selectedToolName then for _ = 1, 15 do if EquipSelectedWeapon() then break end; task.wait(0.4) end end
+end)
+LocalPlayer.CharacterAdded:Connect(function() if getgenv().JB_SESSION ~= sessionToken then return end; task.wait(1.2); if not forceNoWeapon and selectedToolName then EquipSelectedWeapon() end end)
+task.spawn(function()
+	while ScreenGui.Parent and getgenv().JB_SESSION == sessionToken do
+		if isAutoEnabled and isAutoAttack and not forceNoWeapon and selectedToolName then
+			local st, b = GetBossStatus(); local ch = LocalPlayer.Character; local mr = ch and ch:FindFirstChild("HumanoidRootPart"); local br = b and (b:FindFirstChild("HumanoidRootPart") or b.PrimaryPart or b:FindFirstChildWhichIsA("BasePart"))
+			if st == "ALIVE" and b and mr and br and (mr.Position - br.Position).Magnitude <= 35 then local eq = EquipSelectedWeapon(); if eq then TriggerAttack(eq) end end
+		end
+		task.wait(ATTACK_DELAY)
+	end
+end)
+task.spawn(function()
+	while ScreenGui.Parent and getgenv().JB_SESSION == sessionToken do
+		if isAutoEnabled and isAutoSkills then
+			local st, b = GetBossStatus(); local ch = LocalPlayer.Character; local mr = ch and ch:FindFirstChild("HumanoidRootPart"); local br = b and (b:FindFirstChild("HumanoidRootPart") or b.PrimaryPart or b:FindFirstChildWhichIsA("BasePart"))
+			if st == "ALIVE" and b and mr and br and (mr.Position - br.Position).Magnitude <= 35 then
+				for _, kc in ipairs(SKILL_KEYS) do
+					if not (isAutoEnabled and isAutoSkills and GetBossModel()) or getgenv().JB_SESSION ~= sessionToken then break end
+					PressSkillKey(kc)
+					task.wait(SKILL_STEP_DELAY)
+				end
+			end
+		end
+		task.wait(SKILL_CYCLE_DELAY)
+	end
+end)
+task.spawn(function()
+	task.wait(2.5)
+	while ScreenGui.Parent and getgenv().JB_SESSION == sessionToken do
+		local st, b = GetBossStatus(); local rem, age = GetRealServerAge() > 0 and GetBossRemainingSec() or 3600, GetRealServerAge()
+		if st == "ALIVE" and b then
+			isHopping, bossSeenInServer, forceHopAfterKill = false, true, false
+			TimerLabel.Text = "🎃 บอสเกิดแล้ว! (ห้องเปิดมา " .. FmtTime(age) .. ")"; TimerLabel.TextColor3 = Color3.fromRGB(80,255,120)
+			StatusLabel.Text = "⚔️ เกาะติดตัวบอส (นอนราบตี + สกิล)..."; StatusLabel.TextColor3 = Color3.fromRGB(80,255,120)
+			if isAutoEnabled then StartFollowBossProne(b) else StopFollowBoss() end
+		else
+			StopFollowBoss()
+			if st == "DEAD" or bossSeenInServer then bossSeenInServer, forceHopAfterKill = false, true; StatusLabel.Text = "💀 บอสตายแล้ว! กำลังเปิด Browser หาห้องใหม่..."; StatusLabel.TextColor3 = Color3.fromRGB(255,140,90) end
+			TimerLabel.Text = "⏱️ บอสเกิดใน ~" .. FmtTime(rem) .. " (ห้องเปิดมา " .. FmtTime(age) .. ")"; TimerLabel.TextColor3 = Color3.fromRGB(255,220,120)
+			if isAutoEnabled then if not forceHopAfterKill then task.wait(0.5) end; if GetBossStatus() ~= "ALIVE" and isAutoEnabled then HopServer() end
+			else StatusLabel.Text = "⏸️ ปิดระบบอัตโนมัติอยู่"; StatusLabel.TextColor3 = Color3.fromRGB(200,200,200) end
+		end
+		task.wait(0.25)
+	end
+	StopFollowBoss()
+end)
+]====]
+local fullScript = "getgenv().JB_FullScript = [====[\n" .. src .. "\n]====]\nloadstring(getgenv().JB_FullScript)()"
+getgenv().JB_FullScript = fullScript
+loadstring(fullScript)()
