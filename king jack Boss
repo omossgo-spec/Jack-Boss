@@ -18,7 +18,7 @@ local SkillAction = ReplicatedStorage:FindFirstChild("Chest") and ReplicatedStor
 local STATE_FILE, ATTACK_DELAY, BOSS_SPAWN_INTERVAL = "JackBossV2State.json", 0.25, 3600
 local HOLD_BEFORE_HOUR_SEC, POST_HOUR_WAIT_SEC, MIN_FREE_SLOTS, REFRESH_COOLDOWN, SKIP_SAME_ROW_SEC, SCROLL_STEPS, SCROLL_PAUSE = 300, 15, 1, 5.5, 45.0, 6, 0.20
 local SKILL_KEYS = { Enum.KeyCode.Z, Enum.KeyCode.X, Enum.KeyCode.C, Enum.KeyCode.V, Enum.KeyCode.E, Enum.KeyCode.B }
-local SKILL_STEP_DELAY, SKILL_CYCLE_DELAY, HAKI_CHECK_INTERVAL = 0.35, 1.2, 3.0
+local SKILL_STEP_DELAY, SKILL_CYCLE_DELAY = 0.35, 1.2
 local PRONE_HEAD_OFFSET = Vector3.new(0, 5.5, 0)
 
 local JACK_BOSS_NAMES = { "jack o lantern" }
@@ -73,9 +73,10 @@ local isAutoZombie = (stRef.autoZombie == true)
 local isAutoAttack = (stRef.autoAttack == true)
 
 local isHopping, isDropdownOpen, bossSeenInServer, forceHopAfterKill, postHourClock = false, false, false, false, nil
-local lastRefreshClock, lastOpenTryClock, lastBusoTryClock, lastObsTryClock, lastQueueClock = 0, 0, 0, 0, 0
+local lastRefreshClock, lastOpenTryClock, lastQueueClock = 0, 0, 0
 local cachedBrowserSelfAge, cachedBrowserClock = nil, 0
 local skillCache, recentlyTried, followConn = {}, {}, nil
+local hakiPressedThisLife = false
 
 local function SyncSavedState()
 	local payload = {
@@ -171,7 +172,7 @@ end
 local JackHopBg, SyncJackHopSlide = MakeSlideRow(76, "Jack Boss + ย้ายห้อง", Color3.fromRGB(220, 120, 20))
 local ShadowBg, SyncShadowSlide = MakeSlideRow(116, "ฟาร์ม Shadow Master (ไม่ย้าย)", Color3.fromRGB(115, 70, 210))
 local ZombieBg, SyncZombieSlide = MakeSlideRow(156, "มอน Zombie/Elite (ไม่ย้าย)", Color3.fromRGB(45, 155, 105))
-local AttackBg, SyncAttackSlide = MakeSlideRow(196, "กดตี + เช็กฮาคิ + สกิล", Color3.fromRGB(45, 185, 95))
+local AttackBg, SyncAttackSlide = MakeSlideRow(196, "กดตี + กดฮาคิครั้งเดียว + สกิล", Color3.fromRGB(45, 185, 95))
 
 local DropdownBtn = Instance.new("TextButton")
 DropdownBtn.Size = UDim2.new(0.92, 0, 0, 34)
@@ -190,6 +191,23 @@ local ListPopup = Instance.new("Frame"); ListPopup.Size = UDim2.new(1,0,0,150); 
 local ScrollFrame = Instance.new("ScrollingFrame"); ScrollFrame.Size = UDim2.new(1,-12,1,-12); ScrollFrame.Position = UDim2.new(0,6,0,6); ScrollFrame.BackgroundTransparency = 1; ScrollFrame.BorderSizePixel = 0; ScrollFrame.ScrollBarThickness = 4; ScrollFrame.CanvasSize = UDim2.new(0,0,0,0); ScrollFrame.Parent = ListPopup
 local ListLayout = Instance.new("UIListLayout"); ListLayout.Padding = UDim.new(0,5); ListLayout.SortOrder = Enum.SortOrder.LayoutOrder; ListLayout.Parent = ScrollFrame
 ListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function() ScrollFrame.CanvasSize = UDim2.new(0,0,0,ListLayout.AbsoluteContentSize.Y + 6) end)
+
+local function TapKeyOnce(kc)
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(true, kc, false, game)
+		task.wait(0.03)
+		VirtualInputManager:SendKeyEvent(false, kc, false, game)
+	end)
+end
+
+-- กดฮาคิครั้งเดียว ไม่ต้องเช็กสถานะ
+local function PressHakiOnce()
+	if not isAutoAttack or hakiPressedThisLife then return end
+	hakiPressedThisLife = true
+	TapKeyOnce(Enum.KeyCode.T)
+	task.wait(0.12)
+	TapKeyOnce(Enum.KeyCode.K)
+end
 
 SyncJackHopSlide(isAutoJackHop, true)
 SyncShadowSlide(isAutoShadow, true)
@@ -220,84 +238,10 @@ AttackBg.MouseButton1Click:Connect(function()
 	SyncAttackSlide(isAutoAttack, false)
 	SyncSavedState()
 	if isAutoAttack then
-		lastBusoTryClock, lastObsTryClock = 0, 0
+		hakiPressedThisLife = false
+		task.spawn(PressHakiOnce)
 	end
 end)
-
-local function IsBusoActive(ch)
-	if not ch then return false end
-	if ch:GetAttribute("Buso") == true or ch:GetAttribute("Haki") == true or ch:GetAttribute("ArmamentHaki") == true then return true end
-	for _, o in ipairs(ch:GetDescendants()) do
-		if o:IsA("BoolValue") and string.find(string.lower(o.Name), "haki", 1, true) and o.Value == true then return true end
-	end
-	return false
-end
-
-local function IsObsActive(ch)
-	if not ch then return false end
-	if ch:GetAttribute("Observation") == true or ch:GetAttribute("Ken") == true or ch:GetAttribute("ObservationHaki") == true then return true end
-	for _, o in ipairs(ch:GetDescendants()) do
-		if o:IsA("BoolValue") then
-			local n = string.lower(o.Name)
-			if (string.find(n, "obs", 1, true) or string.find(n, "ken", 1, true) or string.find(n, "dodge", 1, true)) and o.Value == true then
-				return true
-			end
-		end
-	end
-	return false
-end
-
-local function FireGuiOnceByWords(words)
-	for _, o in ipairs(PlayerGui:GetDescendants()) do
-		if (o:IsA("TextButton") or o:IsA("ImageButton")) and o.Visible and not o:IsDescendantOf(ScreenGui) then
-			local n = string.lower(o.Name .. " " .. (o:IsA("TextButton") and o.Text or ""))
-			for _, w in ipairs(words) do
-				if string.find(n, w, 1, true) then
-					if getconnections then
-						pcall(function()
-							local conns = getconnections(o.MouseButton1Click)
-							if conns and conns[1] then task.spawn(conns[1].Fire, conns[1]); return end
-							local act = getconnections(o.Activated)
-							if act and act[1] then task.spawn(act[1].Fire, act[1]) end
-						end)
-					end
-					return true
-				end
-			end
-		end
-	end
-	return false
-end
-
-local function TapKeyOnce(kc)
-	pcall(function()
-		VirtualInputManager:SendKeyEvent(true, kc, false, game)
-		task.wait(0.03)
-		VirtualInputManager:SendKeyEvent(false, kc, false, game)
-	end)
-end
-
--- เช็กสถานะและกดเปิดเพียงครั้งเดียวต่อช่วงคูลดาวน์ (ไม่กดรัว)
-local function CheckAndTriggerHakiOnce()
-	if not isAutoAttack then return end
-	local ch = LocalPlayer.Character
-	if not ch then return end
-	local now = os.clock()
-
-	if not IsBusoActive(ch) and (now - lastBusoTryClock) >= HAKI_CHECK_INTERVAL then
-		lastBusoTryClock = now
-		if not FireGuiOnceByWords({ "buso", "haki" }) then
-			TapKeyOnce(Enum.KeyCode.T)
-		end
-	end
-
-	if not IsObsActive(ch) and (now - lastObsTryClock) >= HAKI_CHECK_INTERVAL then
-		lastObsTryClock = now
-		if not FireGuiOnceByWords({ "obs", "observation", "ken", "dodge" }) then
-			TapKeyOnce(Enum.KeyCode.K)
-		end
-	end
-end
 
 local function FindToolByName(name)
 	if not name or name == "" then return nil end; local lo = string.lower(name)
@@ -433,7 +377,6 @@ local function StopFollowTarget()
 	end
 end
 
--- เกาะตรงเหนือหัวแบบนอนราบนิ่งๆ ไม่คูณมุมหมุนของเป้าหมาย
 local function StartFollowTargetProne(targetModel)
 	if followConn then return end
 	followConn = RunService.Heartbeat:Connect(function()
@@ -461,19 +404,18 @@ local function OnCharacterSpawnOrRespawn(char)
 	if getgenv().JB_SESSION ~= sessionToken then return end
 	StopFollowTarget()
 	isHopping = false
-	lastBusoTryClock, lastObsTryClock = 0, 0
+	hakiPressedThisLife = false
 	local hum = char:WaitForChild("Humanoid", 10)
 	if hum then
 		hum.Died:Connect(function()
 			if getgenv().JB_SESSION ~= sessionToken then return end
 			StopFollowTarget()
 			isHopping = false
+			hakiPressedThisLife = false
 		end)
 	end
 	task.wait(1.0)
-	if isAutoAttack then
-		CheckAndTriggerHakiOnce()
-	end
+	PressHakiOnce()
 	if not forceNoWeapon and selectedToolName then
 		for _ = 1, 15 do
 			if EquipSelectedWeapon() then break end
@@ -622,7 +564,6 @@ LocalPlayer.CharacterAdded:Connect(OnCharacterSpawnOrRespawn)
 task.spawn(function()
 	while ScreenGui.Parent and getgenv().JB_SESSION == sessionToken do
 		if isAutoAttack and (isAutoJackHop or isAutoShadow or isAutoZombie) then
-			CheckAndTriggerHakiOnce()
 			if not forceNoWeapon and selectedToolName then
 				local _, m = GetActiveCombatTarget()
 				local ch = LocalPlayer.Character; local mr = ch and ch:FindFirstChild("HumanoidRootPart")
@@ -687,7 +628,7 @@ task.spawn(function()
 		else
 			StopFollowTarget()
 			if not playerAlive then
-				StatusLabel.Text = "💀 ตัวละครตาย! กำลังรีเซ็ตและเปิดระบบใหม่..."
+				StatusLabel.Text = "💀 ตัวละครตาย! กำลังเปิดใหม่..."
 				StatusLabel.TextColor3 = Color3.fromRGB(255, 140, 90)
 			elseif isAutoJackHop then
 				local jSt = GetJackBossStatus()
