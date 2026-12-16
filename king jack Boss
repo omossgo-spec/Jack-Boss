@@ -23,7 +23,8 @@ local PRONE_HEAD_OFFSET = Vector3.new(0, 5.5, 0)
 
 local JACK_BOSS_NAMES = { "jack o lantern" }
 local SHADOW_BOSS_NAMES = { "shadow master", "shadowboss", "shadow" }
-local ZOMBIE_GROUP = { "elite zombie", "zombie", "lv. 1500", "lv. 1550", "lv.1500", "lv.1550", "1500", "1550" }
+local ZOMBIE_GROUP = { "elite zombie", "zombie" }
+local NPC_IGNORE_WORDS = { "quest", "npc", "shop", "dealer", "seller", "spawn", "set home", "dialogue", "talk" }
 
 local sessionToken = tick()
 getgenv().JB_SESSION = sessionToken
@@ -335,6 +336,25 @@ local function MatchesList(nameStr, listTbl)
 	return false
 end
 
+-- กรองทิ้ง NPC รับเควส / ร้านค้า ไม่ให้ไปเกาะผิดตัว
+local function IsQuestOrShopNpc(model, hum)
+	if model:FindFirstChildWhichIsA("ProximityPrompt", true) or model:FindFirstChildWhichIsA("ClickDetector", true) then
+		return true
+	end
+	local combined = string.lower(tostring(model.Name or "") .. " " .. tostring(hum and hum.DisplayName or ""))
+	for _, d in ipairs(model:GetDescendants()) do
+		if d:IsA("TextLabel") and d.Text ~= "" then
+			combined = combined .. " " .. string.lower(tostring(d.Text))
+		end
+	end
+	for _, bad in ipairs(NPC_IGNORE_WORDS) do
+		if string.find(combined, bad, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
 local function GetModelLabelText(model, hum)
 	local combined = tostring(model.Name or "")
 	if hum and hum.DisplayName and hum.DisplayName ~= "" then
@@ -372,7 +392,7 @@ local function FindNearestByList(listTbl)
 	for _, obj in ipairs(Workspace:GetDescendants()) do
 		if obj:IsA("Model") and obj ~= ch and not Players:GetPlayerFromCharacter(obj) then
 			local hum = obj:FindFirstChildOfClass("Humanoid")
-			if hum then
+			if hum and not IsQuestOrShopNpc(obj, hum) then
 				local labelText = GetModelLabelText(obj, hum)
 				if MatchesList(labelText, listTbl) then
 					local br = GetTargetHeadOrAnchor(obj)
