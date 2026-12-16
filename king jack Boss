@@ -19,7 +19,7 @@ local STATE_FILE, ATTACK_DELAY, BOSS_SPAWN_INTERVAL = "JackBossV2State.json", 0.
 local HOLD_BEFORE_HOUR_SEC, POST_HOUR_WAIT_SEC, MIN_FREE_SLOTS, REFRESH_COOLDOWN, SKIP_SAME_ROW_SEC, SCROLL_STEPS, SCROLL_PAUSE = 300, 15, 1, 5.5, 45.0, 6, 0.20
 local SKILL_KEYS = { Enum.KeyCode.Z, Enum.KeyCode.X, Enum.KeyCode.C, Enum.KeyCode.V, Enum.KeyCode.E, Enum.KeyCode.B }
 local SKILL_STEP_DELAY, SKILL_CYCLE_DELAY, HAKI_CHECK_INTERVAL = 0.35, 1.2, 3.0
-local PRONE_HEAD_OFFSET = Vector3.new(0, 6.5, 0)
+local PRONE_HEAD_OFFSET = Vector3.new(0, 5.5, 0)
 
 local JACK_BOSS_NAMES = { "jack o lantern" }
 local SHADOW_BOSS_NAMES = { "shadow master" }
@@ -277,6 +277,7 @@ local function TapKeyOnce(kc)
 	end)
 end
 
+-- เช็กสถานะและกดเปิดเพียงครั้งเดียวต่อช่วงคูลดาวน์ (ไม่กดรัว)
 local function CheckAndTriggerHakiOnce()
 	if not isAutoAttack then return end
 	local ch = LocalPlayer.Character
@@ -321,7 +322,6 @@ local function TriggerAttack(tool)
 	if forceNoWeapon or not selectedToolName or not tool then return end
 	local ch = LocalPlayer.Character; local hum = ch and ch:FindFirstChildOfClass("Humanoid")
 	if not (ch and hum and hum.Health > 0) then return end
-	CheckAndTriggerHakiOnce()
 	if tool.Parent ~= ch then pcall(function() hum:EquipTool(tool) end); task.wait(0.05) end
 	if SkillAction and SkillAction:IsA("RemoteFunction") then
 		if not skillCache[tool.Name] then
@@ -364,6 +364,13 @@ local function MatchesList(nameStr, listTbl)
 	return false
 end
 
+local function GetTargetHeadOrAnchor(model)
+	if not model then return nil end
+	local head = model:FindFirstChild("Head")
+	if head and head:IsA("BasePart") then return head end
+	return model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
+end
+
 local function FindNearestByList(listTbl)
 	local ch = LocalPlayer.Character
 	local mr = ch and ch:FindFirstChild("HumanoidRootPart")
@@ -371,7 +378,7 @@ local function FindNearestByList(listTbl)
 	for _, obj in ipairs(Workspace:GetDescendants()) do
 		if obj:IsA("Model") and MatchesList(obj.Name, listTbl) then
 			local hum = obj:FindFirstChildOfClass("Humanoid")
-			local br = obj:FindFirstChild("HumanoidRootPart") or obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
+			local br = GetTargetHeadOrAnchor(obj)
 			if hum and hum.Health > 0 and br then
 				local d = mr and (mr.Position - br.Position).Magnitude or 0
 				if d < bestDist then
@@ -418,8 +425,15 @@ end
 local function StopFollowTarget()
 	if followConn then followConn:Disconnect(); followConn = nil end
 	local ch = LocalPlayer.Character; local hum = ch and ch:FindFirstChildOfClass("Humanoid")
-	if hum then pcall(function() hum.PlatformStand = false end) end
+	if hum then
+		pcall(function()
+			hum.PlatformStand = false
+			hum.AutoRotate = true
+		end)
+	end
 end
+
+-- เกาะตรงเหนือหัวแบบนอนราบนิ่งๆ ไม่คูณมุมหมุนของเป้าหมาย
 local function StartFollowTargetProne(targetModel)
 	if followConn then return end
 	followConn = RunService.Heartbeat:Connect(function()
@@ -429,19 +443,45 @@ local function StartFollowTargetProne(targetModel)
 		local thum = tgt:FindFirstChildOfClass("Humanoid")
 		if not thum or thum.Health <= 0 then StopFollowTarget(); return end
 		local ch = LocalPlayer.Character; local hum = ch and ch:FindFirstChildOfClass("Humanoid"); local mr = ch and ch:FindFirstChild("HumanoidRootPart")
-		local br = tgt:FindFirstChild("HumanoidRootPart") or tgt.PrimaryPart or tgt:FindFirstChildWhichIsA("BasePart")
-		if ch and hum and mr and br and hum.Health > 0 then
+		local headPart = GetTargetHeadOrAnchor(tgt)
+		if ch and hum and mr and headPart and hum.Health > 0 then
 			pcall(function()
 				hum.PlatformStand = true
+				hum.AutoRotate = false
 				mr.AssemblyLinearVelocity = Vector3.zero
 				mr.AssemblyAngularVelocity = Vector3.zero
-				-- นอนราบเหนือหัวในแนวโลก (ไม่คูณมุมหมุนของตัวมอน จึงไม่หมุนตาม)
-				local hoverPos = br.Position + PRONE_HEAD_OFFSET
-				mr.CFrame = CFrame.new(hoverPos) * CFrame.Angles(math.rad(-90), 0, 0)
+				local topPos = headPart.Position + PRONE_HEAD_OFFSET
+				mr.CFrame = CFrame.new(topPos) * CFrame.Angles(math.rad(-90), 0, 0)
 			end)
 		end
 	end)
 end
+
+local function OnCharacterSpawnOrRespawn(char)
+	if getgenv().JB_SESSION ~= sessionToken then return end
+	StopFollowTarget()
+	isHopping = false
+	lastBusoTryClock, lastObsTryClock = 0, 0
+	local hum = char:WaitForChild("Humanoid", 10)
+	if hum then
+		hum.Died:Connect(function()
+			if getgenv().JB_SESSION ~= sessionToken then return end
+			StopFollowTarget()
+			isHopping = false
+		end)
+	end
+	task.wait(1.0)
+	if isAutoAttack then
+		CheckAndTriggerHakiOnce()
+	end
+	if not forceNoWeapon and selectedToolName then
+		for _ = 1, 15 do
+			if EquipSelectedWeapon() then break end
+			task.wait(0.35)
+		end
+	end
+end
+
 local function ParseTimeSec(str)
 	if type(str) ~= "string" then return nil end
 	local d, h, m, s = string.match(str, "(%d+)d%s+(%d+):(%d+):(%d+)"); if d then return (tonumber(d) * 86400) + (tonumber(h) * 3600) + (tonumber(m) * 60) + tonumber(s) end
@@ -574,26 +614,10 @@ local function HopServer()
 	task.wait(0.25); isHopping = false
 end
 
-task.spawn(function()
-	if isAutoAttack then
-		lastBusoTryClock, lastObsTryClock = 0, 0
-		CheckAndTriggerHakiOnce()
-	end
-	if not forceNoWeapon and selectedToolName then
-		local bp = LocalPlayer:WaitForChild("Backpack", 15)
-		for _ = 1, 25 do if (bp and #bp:GetChildren() > 0) or (LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Tool")) then break end; task.wait(0.4) end
-		for _ = 1, 15 do if EquipSelectedWeapon() then break end; task.wait(0.4) end
-	end
-end)
-LocalPlayer.CharacterAdded:Connect(function()
-	if getgenv().JB_SESSION ~= sessionToken then return end
-	task.wait(1.2)
-	if isAutoAttack then
-		lastBusoTryClock, lastObsTryClock = 0, 0
-		CheckAndTriggerHakiOnce()
-	end
-	if not forceNoWeapon and selectedToolName then EquipSelectedWeapon() end
-end)
+if LocalPlayer.Character then
+	task.spawn(OnCharacterSpawnOrRespawn, LocalPlayer.Character)
+end
+LocalPlayer.CharacterAdded:Connect(OnCharacterSpawnOrRespawn)
 
 task.spawn(function()
 	while ScreenGui.Parent and getgenv().JB_SESSION == sessionToken do
@@ -602,7 +626,7 @@ task.spawn(function()
 			if not forceNoWeapon and selectedToolName then
 				local _, m = GetActiveCombatTarget()
 				local ch = LocalPlayer.Character; local mr = ch and ch:FindFirstChild("HumanoidRootPart")
-				local tr = m and (m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart"))
+				local tr = m and GetTargetHeadOrAnchor(m)
 				if m and mr and tr and (mr.Position - tr.Position).Magnitude <= 35 then
 					local eq = EquipSelectedWeapon()
 					if eq then TriggerAttack(eq) end
@@ -618,7 +642,7 @@ task.spawn(function()
 		if isAutoAttack and (isAutoJackHop or isAutoShadow or isAutoZombie) then
 			local _, m = GetActiveCombatTarget()
 			local ch = LocalPlayer.Character; local mr = ch and ch:FindFirstChild("HumanoidRootPart")
-			local tr = m and (m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart"))
+			local tr = m and GetTargetHeadOrAnchor(m)
 			if m and mr and tr and (mr.Position - tr.Position).Magnitude <= 35 then
 				for _, kc in ipairs(SKILL_KEYS) do
 					local _, curModel = GetActiveCombatTarget()
@@ -637,29 +661,35 @@ task.spawn(function()
 	while ScreenGui.Parent and getgenv().JB_SESSION == sessionToken do
 		local rem, age = GetRealServerAge() > 0 and GetBossRemainingSec() or 3600, GetRealServerAge()
 		local kind, m = GetActiveCombatTarget()
+		local ch = LocalPlayer.Character
+		local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+		local playerAlive = ch and hum and hum.Health > 0
 
-		if m then
+		if playerAlive and m then
 			if kind == "JACK_BOSS" then
 				isHopping, bossSeenInServer, forceHopAfterKill = false, true, false
 				TimerLabel.Text = "🎃 พบ Jack Boss! (ห้องเปิดมา " .. FmtTime(age) .. ")"
 				TimerLabel.TextColor3 = Color3.fromRGB(80, 255, 120)
-				StatusLabel.Text = "⚔️ นอนราบเหนือหัว Jack Boss + ย้ายห้อง..."
+				StatusLabel.Text = "⚔️ นอนราบตรงหัว Jack Boss + ย้ายห้อง..."
 				StatusLabel.TextColor3 = Color3.fromRGB(80, 255, 120)
 			elseif kind == "SHADOW_BOSS" then
 				TimerLabel.Text = "🌑 บอส Shadow Master [Lv. 1650]"
 				TimerLabel.TextColor3 = Color3.fromRGB(185, 130, 255)
-				StatusLabel.Text = "⚔️ นอนราบเหนือหัว Shadow Master..."
+				StatusLabel.Text = "⚔️ นอนราบตรงหัว Shadow Master..."
 				StatusLabel.TextColor3 = Color3.fromRGB(185, 130, 255)
 			else
 				TimerLabel.Text = "🧟 ฟาร์มมอน: " .. m.Name
 				TimerLabel.TextColor3 = Color3.fromRGB(110, 210, 255)
-				StatusLabel.Text = "⚔️ นอนราบเหนือหัวมอน (ไม่ย้ายห้อง)..."
+				StatusLabel.Text = "⚔️ นอนราบตรงหัวมอน (ไม่ย้ายห้อง)..."
 				StatusLabel.TextColor3 = Color3.fromRGB(110, 210, 255)
 			end
 			StartFollowTargetProne(m)
 		else
 			StopFollowTarget()
-			if isAutoJackHop then
+			if not playerAlive then
+				StatusLabel.Text = "💀 ตัวละครตาย! กำลังรีเซ็ตและเปิดระบบใหม่..."
+				StatusLabel.TextColor3 = Color3.fromRGB(255, 140, 90)
+			elseif isAutoJackHop then
 				local jSt = GetJackBossStatus()
 				if jSt == "DEAD" or bossSeenInServer then
 					bossSeenInServer, forceHopAfterKill = false, true
