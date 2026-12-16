@@ -10,6 +10,8 @@ local Players, Workspace, TeleportService, HttpService, TweenService, Replicated
 
 local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+if not LocalPlayer.Character then LocalPlayer.CharacterAdded:Wait() end
+
 local SkillAction = ReplicatedStorage:FindFirstChild("Chest") and ReplicatedStorage.Chest:FindFirstChild("Remotes")
 	and ReplicatedStorage.Chest.Remotes:FindFirstChild("Functions") and ReplicatedStorage.Chest.Remotes.Functions:FindFirstChild("SkillAction")
 
@@ -45,8 +47,8 @@ local forceNoWeapon = (stRef.isNone == true)
 local isAutoEnabled = (type(stRef.autoEnabled) == "boolean") and stRef.autoEnabled or true
 local isAutoAttack = (type(stRef.autoAttack) == "boolean") and stRef.autoAttack or true
 
-local isHopping, isDropdownOpen, bossSeenInServer, forceHopAfterKill, postHourClock, hasQueuedThisHop = false, false, false, false, nil, false
-local lastRefreshClock, lastOpenTryClock, lastHakiClock, cachedBrowserSelfAge, cachedBrowserClock = 0, 0, 0, nil, 0
+local isHopping, isDropdownOpen, bossSeenInServer, forceHopAfterKill, postHourClock = false, false, false, false, nil
+local lastRefreshClock, lastOpenTryClock, lastHakiClock, lastQueueClock, cachedBrowserSelfAge, cachedBrowserClock = 0, 0, 0, 0, nil, 0
 local skillCache, recentlyTried, followConn = {}, {}, nil
 
 local function SyncSavedState()
@@ -56,16 +58,17 @@ local function SyncSavedState()
 end
 SyncSavedState()
 
-local function QueueSelfForHop()
-	if hasQueuedThisHop then return end
-	hasQueuedThisHop = true
+local function QueueSelfForHop(force)
+	if not force and (os.clock() - lastQueueClock) < 1.5 then return end
+	lastQueueClock = os.clock()
 	SyncSavedState()
 	local qf = (syn and syn.queue_on_teleport) or queue_on_teleport or (fluxus and fluxus.queue_on_teleport)
 	if qf then
-		local loader = string.format('repeat task.wait(0.5) until game:IsLoaded() task.wait(2) loadstring(game:HttpGet("%s"))()', RAW_URL)
+		local loader = string.format('repeat task.wait(0.5) until game:IsLoaded() task.wait(2.5) loadstring(game:HttpGet("%s"))()', RAW_URL)
 		pcall(qf, loader)
 	end
 end
+QueueSelfForHop(true)
 
 local function GetRealServerAge()
 	if cachedBrowserSelfAge and (os.clock() - cachedBrowserClock) <= 20 then return cachedBrowserSelfAge + (os.clock() - cachedBrowserClock) end
@@ -103,7 +106,7 @@ local function SyncSwitch(inst)
 	ModeLabel.TextColor3 = isAutoEnabled and Color3.fromRGB(80,255,130) or Color3.fromRGB(220,220,220)
 end
 SyncSwitch(true)
-SwitchBg.MouseButton1Click:Connect(function() isAutoEnabled = not isAutoEnabled; SyncSwitch(false); SyncSavedState() end)
+SwitchBg.MouseButton1Click:Connect(function() isAutoEnabled = not isAutoEnabled; SyncSwitch(false); SyncSavedState(); if isAutoEnabled then QueueSelfForHop(true) end end)
 
 local function IsBusoActive(ch)
 	if not ch then return false end
@@ -270,7 +273,7 @@ local function FireButtonAllWays(btn, fallbackLabel)
 	if t:IsA("GuiObject") and t.AbsolutePosition and t.AbsoluteSize then local ins = GuiService:GetGuiInset(); local x, y = t.AbsolutePosition.X + (t.AbsoluteSize.X * 0.5), t.AbsolutePosition.Y + (t.AbsoluteSize.Y * 0.5) + ins.Y; pcall(function() VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1); task.wait(0.03); VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1) end) end
 	return true
 end
-TeleportService.TeleportInitFailed:Connect(function(p) if p == LocalPlayer and getgenv().JB_SESSION == sessionToken then isHopping = false; hasQueuedThisHop = false; StatusLabel.Text = "⚠️ ย้ายห้องพลาด ข้ามไปหาห้องอื่น..."; StatusLabel.TextColor3 = Color3.fromRGB(255, 170, 50) end end)
+TeleportService.TeleportInitFailed:Connect(function(p) if p == LocalPlayer and getgenv().JB_SESSION == sessionToken then isHopping = false; QueueSelfForHop(true); StatusLabel.Text = "⚠️ ย้ายห้องพลาด ข้ามไปหาห้องอื่น..."; StatusLabel.TextColor3 = Color3.fromRGB(255, 170, 50) end end)
 local function IsBrowserOpen()
 	for _, o in ipairs(PlayerGui:GetDescendants()) do if o:IsA("TextLabel") and IsReallyVisible(o) and string.find(string.lower(tostring(o.Text or "")), "server browser", 1, true) then return true end end; return false
 end
@@ -362,7 +365,8 @@ local function AutoScrollAndFind()
 end
 local function HopServer()
 	if isHopping or not isAutoEnabled or getgenv().JB_SESSION ~= sessionToken then return end
-	SyncSavedState(); isHopping = true
+	QueueSelfForHop(false)
+	isHopping = true
 	local staySelf, leftSelf = ShouldHoldCurrentServer(GetRealServerAge())
 	if staySelf then StatusLabel.Text = string.format("🎯 ห้องนี้ใกล้ครบ 1 ชม. (อีก ~%d วิ.) รอบอสเกิด!", math.floor(leftSelf or 0)); StatusLabel.TextColor3 = Color3.fromRGB(255, 220, 90); task.wait(1.0); isHopping = false; return end
 	if not EnsureBrowserOpen() then StatusLabel.Text = "⚠️ กำลังเปิดหน้า Server Browser..."; StatusLabel.TextColor3 = Color3.fromRGB(255, 180, 70); task.wait(0.6); isHopping = false; return end
@@ -371,7 +375,9 @@ local function HopServer()
 	if GetBossModel() or not isAutoEnabled or getgenv().JB_SESSION ~= sessionToken then isHopping = false; return end
 	if hold then StatusLabel.Text = "⏳ ห้องนี้ (" .. tostring(curT) .. ") รอบอสเกิด!"; StatusLabel.TextColor3 = Color3.fromRGB(255, 220, 90); task.wait(1.2); isHopping = false; return end
 	if target then
-		recentlyTried[target.rowKey] = os.clock(); QueueSelfForHop(); task.wait(0.25)
+		recentlyTried[target.rowKey] = os.clock()
+		QueueSelfForHop(true)
+		task.wait(0.25)
 		StatusLabel.Text = "🚀 เข้าห้อง " .. target.text .. " (เหลือ " .. math.floor(target.secToNextHour / 60) .. "น.)"; StatusLabel.TextColor3 = Color3.fromRGB(80, 255, 130)
 		FireButtonAllWays(target.btn, target.label); task.wait(0.08); FireButtonAllWays(target.btn, target.label); task.wait(2.2); isHopping = false; return
 	end
@@ -384,7 +390,6 @@ local function HopServer()
 end
 
 task.spawn(function()
-	if not LocalPlayer.Character then LocalPlayer.CharacterAdded:Wait() end
 	EnsureBothHaki(true)
 	local bp = LocalPlayer:WaitForChild("Backpack", 15)
 	for _ = 1, 25 do if (bp and #bp:GetChildren() > 0) or (LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Tool")) then break end; task.wait(0.4) end
