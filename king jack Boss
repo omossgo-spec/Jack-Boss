@@ -19,6 +19,7 @@ local STATE_FILE, ATTACK_DELAY, BOSS_SPAWN_INTERVAL = "JackBossV2State.json", 0.
 local HOLD_BEFORE_HOUR_SEC, POST_HOUR_WAIT_SEC, MIN_FREE_SLOTS, REFRESH_COOLDOWN, SKIP_SAME_ROW_SEC, SCROLL_STEPS, SCROLL_PAUSE = 300, 15, 1, 5.5, 45.0, 6, 0.20
 local SKILL_KEYS = { Enum.KeyCode.Z, Enum.KeyCode.X, Enum.KeyCode.C, Enum.KeyCode.V, Enum.KeyCode.E, Enum.KeyCode.B }
 local SKILL_STEP_DELAY, SKILL_CYCLE_DELAY, HAKI_CHECK_INTERVAL = 0.35, 1.2, 3.0
+local PRONE_HEAD_OFFSET = Vector3.new(0, 6.5, 0)
 
 local JACK_BOSS_NAMES = { "jack o lantern" }
 local SHADOW_BOSS_NAMES = { "shadow master" }
@@ -27,7 +28,6 @@ local ZOMBIE_GROUP = { "elite zombie", "zombie" }
 local sessionToken = tick()
 getgenv().JB_SESSION = sessionToken
 
--- ค่าเริ่มต้นทั้งหมดปิด (false) จนกว่าผู้เล่นจะกดเลื่อนเปิดหรือกดเลือกอาวุธแล้วเซฟ
 local function LoadSavedState()
 	local st = {
 		weapon = nil,
@@ -431,7 +431,14 @@ local function StartFollowTargetProne(targetModel)
 		local ch = LocalPlayer.Character; local hum = ch and ch:FindFirstChildOfClass("Humanoid"); local mr = ch and ch:FindFirstChild("HumanoidRootPart")
 		local br = tgt:FindFirstChild("HumanoidRootPart") or tgt.PrimaryPart or tgt:FindFirstChildWhichIsA("BasePart")
 		if ch and hum and mr and br and hum.Health > 0 then
-			pcall(function() hum.PlatformStand = true; mr.AssemblyLinearVelocity = Vector3.zero; mr.AssemblyAngularVelocity = Vector3.zero; local basePos = br.CFrame * CFrame.new(0, 2.5, 5.5); mr.CFrame = CFrame.lookAt(basePos.Position, br.Position) * CFrame.Angles(math.rad(-85), 0, 0) end)
+			pcall(function()
+				hum.PlatformStand = true
+				mr.AssemblyLinearVelocity = Vector3.zero
+				mr.AssemblyAngularVelocity = Vector3.zero
+				-- นอนราบเหนือหัวในแนวโลก (ไม่คูณมุมหมุนของตัวมอน จึงไม่หมุนตาม)
+				local hoverPos = br.Position + PRONE_HEAD_OFFSET
+				mr.CFrame = CFrame.new(hoverPos) * CFrame.Angles(math.rad(-90), 0, 0)
+			end)
 		end
 	end)
 end
@@ -636,17 +643,17 @@ task.spawn(function()
 				isHopping, bossSeenInServer, forceHopAfterKill = false, true, false
 				TimerLabel.Text = "🎃 พบ Jack Boss! (ห้องเปิดมา " .. FmtTime(age) .. ")"
 				TimerLabel.TextColor3 = Color3.fromRGB(80, 255, 120)
-				StatusLabel.Text = "⚔️ เกาะติด Jack Boss + ย้ายห้อง..."
+				StatusLabel.Text = "⚔️ นอนราบเหนือหัว Jack Boss + ย้ายห้อง..."
 				StatusLabel.TextColor3 = Color3.fromRGB(80, 255, 120)
 			elseif kind == "SHADOW_BOSS" then
 				TimerLabel.Text = "🌑 บอส Shadow Master [Lv. 1650]"
 				TimerLabel.TextColor3 = Color3.fromRGB(185, 130, 255)
-				StatusLabel.Text = "⚔️ เกาะติด Shadow Master (ไม่ย้ายห้อง)..."
+				StatusLabel.Text = "⚔️ นอนราบเหนือหัว Shadow Master..."
 				StatusLabel.TextColor3 = Color3.fromRGB(185, 130, 255)
 			else
 				TimerLabel.Text = "🧟 ฟาร์มมอน: " .. m.Name
 				TimerLabel.TextColor3 = Color3.fromRGB(110, 210, 255)
-				StatusLabel.Text = "⚔️ เกาะติดมอน (ไม่ย้ายห้อง)..."
+				StatusLabel.Text = "⚔️ นอนราบเหนือหัวมอน (ไม่ย้ายห้อง)..."
 				StatusLabel.TextColor3 = Color3.fromRGB(110, 210, 255)
 			end
 			StartFollowTargetProne(m)
