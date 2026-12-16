@@ -16,14 +16,14 @@ local SkillAction = ReplicatedStorage:FindFirstChild("Chest") and ReplicatedStor
 local STATE_FILE, TARGET_BOSS_NAME, ATTACK_DELAY, BOSS_SPAWN_INTERVAL = "JackBossV2State.json", "Jack o lantern", 0.25, 3600
 local HOLD_BEFORE_HOUR_SEC, POST_HOUR_WAIT_SEC, MIN_FREE_SLOTS, REFRESH_COOLDOWN, SKIP_SAME_ROW_SEC, SCROLL_STEPS, SCROLL_PAUSE = 300, 15, 1, 5.5, 45.0, 6, 0.20
 local SKILL_KEYS = { Enum.KeyCode.Z, Enum.KeyCode.X, Enum.KeyCode.C, Enum.KeyCode.V, Enum.KeyCode.E, Enum.KeyCode.B }
-local SKILL_STEP_DELAY, SKILL_CYCLE_DELAY = 0.35, 1.2
+local SKILL_STEP_DELAY, SKILL_CYCLE_DELAY, HAKI_CHECK_INTERVAL = 0.35, 1.2, 2.0
 
 local sessionToken = tick()
 getgenv().JB_SESSION = sessionToken
 
 local function LoadSavedState()
 	if type(getgenv().JB_SavedState) == "table" then return getgenv().JB_SavedState end
-	local st = { weapon = nil, isNone = false, autoEnabled = true, autoAttack = true, autoSkills = true }
+	local st = { weapon = nil, isNone = false, autoEnabled = true, autoAttack = true }
 	if isfile and readfile and isfile(STATE_FILE) then
 		local ok, raw = pcall(readfile, STATE_FILE)
 		if ok and type(raw) == "string" and raw ~= "" then
@@ -33,7 +33,6 @@ local function LoadSavedState()
 				if not st.isNone and type(tbl.weapon) == "string" and tbl.weapon ~= "" then st.weapon = tbl.weapon end
 				if type(tbl.autoEnabled) == "boolean" then st.autoEnabled = tbl.autoEnabled end
 				if type(tbl.autoAttack) == "boolean" then st.autoAttack = tbl.autoAttack end
-				if type(tbl.autoSkills) == "boolean" then st.autoSkills = tbl.autoSkills end
 			end
 		end
 	end
@@ -45,14 +44,13 @@ local selectedToolName = (not stRef.isNone and type(stRef.weapon) == "string" an
 local forceNoWeapon = (stRef.isNone == true)
 local isAutoEnabled = (type(stRef.autoEnabled) == "boolean") and stRef.autoEnabled or true
 local isAutoAttack = (type(stRef.autoAttack) == "boolean") and stRef.autoAttack or true
-local isAutoSkills = (type(stRef.autoSkills) == "boolean") and stRef.autoSkills or true
 
 local isHopping, isDropdownOpen, bossSeenInServer, forceHopAfterKill, postHourClock, hasQueuedThisHop = false, false, false, false, nil, false
-local lastRefreshClock, lastOpenTryClock, cachedBrowserSelfAge, cachedBrowserClock = 0, 0, nil, 0
+local lastRefreshClock, lastOpenTryClock, lastHakiClock, cachedBrowserSelfAge, cachedBrowserClock = 0, 0, 0, nil, 0
 local skillCache, recentlyTried, followConn = {}, {}, nil
 
 local function SyncSavedState()
-	local payload = { weapon = selectedToolName, isNone = forceNoWeapon, autoEnabled = isAutoEnabled, autoAttack = isAutoAttack, autoSkills = isAutoSkills }
+	local payload = { weapon = selectedToolName, isNone = forceNoWeapon, autoEnabled = isAutoEnabled, autoAttack = isAutoAttack }
 	getgenv().JB_SavedState = payload
 	if writefile then pcall(writefile, STATE_FILE, HttpService:JSONEncode(payload)) end
 end
@@ -81,7 +79,7 @@ local function Corner(p, r) local c = Instance.new("UICorner"); c.CornerRadius =
 local function MakeBtn(p, y, h, bg, txt) local b = Instance.new("TextButton"); b.Size = UDim2.new(0.92,0,0,h); b.Position = UDim2.new(0.04,0,0,y); b.BackgroundColor3 = bg; b.BorderSizePixel = 0; b.TextColor3 = Color3.new(1,1,1); b.Font = Enum.Font.GothamBold; b.TextSize = 12; b.TextTruncate = Enum.TextTruncate.AtEnd; b.Text = txt; b.Parent = p; Corner(b, 7); return b end
 
 local ScreenGui = Instance.new("ScreenGui"); ScreenGui.Name = "BossTimerGui"; ScreenGui.ResetOnSpawn = false; ScreenGui.Parent = PlayerGui
-local MainFrame = Instance.new("Frame"); MainFrame.Size = UDim2.new(0,270,0,254); MainFrame.Position = UDim2.new(0.5,-135,0.05,0); MainFrame.BackgroundColor3 = Color3.fromRGB(25,25,30); MainFrame.BorderSizePixel = 0; MainFrame.Active = true; MainFrame.Draggable = true; MainFrame.Parent = ScreenGui; Corner(MainFrame, 10)
+local MainFrame = Instance.new("Frame"); MainFrame.Size = UDim2.new(0,270,0,212); MainFrame.Position = UDim2.new(0.5,-135,0.05,0); MainFrame.BackgroundColor3 = Color3.fromRGB(25,25,30); MainFrame.BorderSizePixel = 0; MainFrame.Active = true; MainFrame.Draggable = true; MainFrame.Parent = ScreenGui; Corner(MainFrame, 10)
 local TitleLabel = Instance.new("TextLabel"); TitleLabel.Size = UDim2.new(1,0,0,24); TitleLabel.Position = UDim2.new(0,0,0,4); TitleLabel.BackgroundTransparency = 1; TitleLabel.Text = "🎃 Jack o lantern [Lv. 10000]"; TitleLabel.TextColor3 = Color3.fromRGB(255,165,0); TitleLabel.Font = Enum.Font.GothamBold; TitleLabel.TextSize = 14; TitleLabel.Parent = MainFrame
 local TimerLabel = Instance.new("TextLabel"); TimerLabel.Size = UDim2.new(1,-12,0,20); TimerLabel.Position = UDim2.new(0,6,0,26); TimerLabel.BackgroundTransparency = 1; TimerLabel.Text = "กำลังคำนวณเวลาเซิร์ฟ..."; TimerLabel.TextColor3 = Color3.fromRGB(255,220,120); TimerLabel.Font = Enum.Font.GothamSemibold; TimerLabel.TextSize = 11; TimerLabel.Parent = MainFrame
 local StatusLabel = Instance.new("TextLabel"); StatusLabel.Size = UDim2.new(1,-12,0,24); StatusLabel.Position = UDim2.new(0,6,0,46); StatusLabel.BackgroundTransparency = 1; StatusLabel.Text = "กำลังโหลดตัวละคร..."; StatusLabel.TextColor3 = Color3.new(1,1,1); StatusLabel.Font = Enum.Font.GothamSemibold; StatusLabel.TextSize = 12; StatusLabel.TextWrapped = true; StatusLabel.Parent = MainFrame
@@ -92,8 +90,7 @@ local SwitchBg = Instance.new("TextButton"); SwitchBg.Size = UDim2.new(0,50,0,24
 local SwitchKnob = Instance.new("Frame"); SwitchKnob.Size = UDim2.new(0,18,0,18); SwitchKnob.Position = isAutoEnabled and UDim2.new(1,-21,0.5,-9) or UDim2.new(0,3,0.5,-9); SwitchKnob.BackgroundColor3 = Color3.new(1,1,1); SwitchKnob.BorderSizePixel = 0; SwitchKnob.Parent = SwitchBg; Corner(SwitchKnob, 999)
 
 local DropdownBtn = MakeBtn(MainFrame, 118, 34, Color3.fromRGB(38,38,48), "อาวุธ: " .. (selectedToolName or "ไม่ถืออาวุธ (ว่าง)") .. "  ▼")
-local AttackToggleBtn = MakeBtn(MainFrame, 160, 34, isAutoAttack and Color3.fromRGB(45,150,85) or Color3.fromRGB(155,48,56), isAutoAttack and "กดตี: เปิด" or "กดตี: ปิด")
-local SkillToggleBtn = MakeBtn(MainFrame, 202, 34, isAutoSkills and Color3.fromRGB(55,120,210) or Color3.fromRGB(120,60,65), isAutoSkills and "สกิล ZXCVEB: เปิด" or "สกิล ZXCVEB: ปิด")
+local AttackToggleBtn = MakeBtn(MainFrame, 160, 34, isAutoAttack and Color3.fromRGB(45,150,85) or Color3.fromRGB(155,48,56), isAutoAttack and "กดตี + 2 ฮาคิ: เปิด" or "กดตี + 2 ฮาคิ: ปิด")
 local ListPopup = Instance.new("Frame"); ListPopup.Size = UDim2.new(1,0,0,150); ListPopup.Position = UDim2.new(0,0,1,6); ListPopup.BackgroundColor3 = Color3.fromRGB(24,24,30); ListPopup.BorderSizePixel = 0; ListPopup.Visible = false; ListPopup.Parent = MainFrame; Corner(ListPopup, 10)
 local ScrollFrame = Instance.new("ScrollingFrame"); ScrollFrame.Size = UDim2.new(1,-12,1,-12); ScrollFrame.Position = UDim2.new(0,6,0,6); ScrollFrame.BackgroundTransparency = 1; ScrollFrame.BorderSizePixel = 0; ScrollFrame.ScrollBarThickness = 4; ScrollFrame.CanvasSize = UDim2.new(0,0,0,0); ScrollFrame.Parent = ListPopup
 local ListLayout = Instance.new("UIListLayout"); ListLayout.Padding = UDim.new(0,5); ListLayout.SortOrder = Enum.SortOrder.LayoutOrder; ListLayout.Parent = ScrollFrame
@@ -107,6 +104,72 @@ local function SyncSwitch(inst)
 end
 SyncSwitch(true)
 SwitchBg.MouseButton1Click:Connect(function() isAutoEnabled = not isAutoEnabled; SyncSwitch(false); SyncSavedState() end)
+
+local function IsBusoActive(ch)
+	if not ch then return false end
+	if ch:GetAttribute("Buso") == true or ch:GetAttribute("Haki") == true or ch:GetAttribute("ArmamentHaki") == true then return true end
+	for _, o in ipairs(ch:GetDescendants()) do
+		if o:IsA("BoolValue") and string.find(string.lower(o.Name), "haki", 1, true) and o.Value == true then return true end
+	end
+	return false
+end
+
+local function IsObsActive(ch)
+	if not ch then return false end
+	if ch:GetAttribute("Observation") == true or ch:GetAttribute("Ken") == true or ch:GetAttribute("ObservationHaki") == true then return true end
+	for _, o in ipairs(ch:GetDescendants()) do
+		if o:IsA("BoolValue") then
+			local n = string.lower(o.Name)
+			if (string.find(n, "obs", 1, true) or string.find(n, "ken", 1, true) or string.find(n, "dodge", 1, true)) and o.Value == true then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function FireGuiByWords(words)
+	for _, o in ipairs(PlayerGui:GetDescendants()) do
+		if (o:IsA("TextButton") or o:IsA("ImageButton")) and o.Visible and not o:IsDescendantOf(ScreenGui) then
+			local n = string.lower(o.Name .. " " .. (o:IsA("TextButton") and o.Text or ""))
+			for _, w in ipairs(words) do
+				if string.find(n, w, 1, true) then
+					if getconnections then
+						pcall(function()
+							for _, cn in ipairs(getconnections(o.MouseButton1Click)) do task.spawn(cn.Fire, cn) end
+							for _, cn in ipairs(getconnections(o.Activated)) do task.spawn(cn.Fire, cn) end
+						end)
+					end
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function TapKey(kc)
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(true, kc, false, game)
+		task.wait(0.03)
+		VirtualInputManager:SendKeyEvent(false, kc, false, game)
+	end)
+end
+
+local function EnsureBothHaki(force)
+	if not isAutoEnabled or not isAutoAttack then return end
+	local ch = LocalPlayer.Character
+	if not ch then return end
+	if not force and (os.clock() - lastHakiClock) < HAKI_CHECK_INTERVAL then return end
+	lastHakiClock = os.clock()
+	if force or not IsBusoActive(ch) then
+		if not FireGuiByWords({ "buso", "haki" }) then TapKey(Enum.KeyCode.T) end
+	end
+	task.wait(0.08)
+	if force or not IsObsActive(ch) then
+		if not FireGuiByWords({ "obs", "observation", "ken", "dodge" }) then TapKey(Enum.KeyCode.K) end
+	end
+end
 
 local function FindToolByName(name)
 	if not name or name == "" then return nil end; local lo = string.lower(name)
@@ -131,6 +194,7 @@ local function TriggerAttack(tool)
 	if forceNoWeapon or not selectedToolName or not tool then return end
 	local ch = LocalPlayer.Character; local hum = ch and ch:FindFirstChildOfClass("Humanoid")
 	if not (ch and hum and hum.Health > 0) then return end
+	EnsureBothHaki(false)
 	if tool.Parent ~= ch then pcall(function() hum:EquipTool(tool) end); task.wait(0.05) end
 	if SkillAction and SkillAction:IsA("RemoteFunction") then
 		if not skillCache[tool.Name] then
@@ -164,8 +228,7 @@ local function RebuildDropdown()
 	end
 end
 DropdownBtn.MouseButton1Click:Connect(function() isDropdownOpen = not isDropdownOpen; if isDropdownOpen then RebuildDropdown() end; ListPopup.Visible = isDropdownOpen; DropdownBtn.Text = "อาวุธ: " .. (selectedToolName or "ไม่ถืออาวุธ (ว่าง)") .. "  " .. (isDropdownOpen and "▲" or "▼") end)
-AttackToggleBtn.MouseButton1Click:Connect(function() isAutoAttack = not isAutoAttack; AttackToggleBtn.BackgroundColor3 = isAutoAttack and Color3.fromRGB(45,150,85) or Color3.fromRGB(155,48,56); AttackToggleBtn.Text = isAutoAttack and "กดตี: เปิด" or "กดตี: ปิด"; SyncSavedState() end)
-SkillToggleBtn.MouseButton1Click:Connect(function() isAutoSkills = not isAutoSkills; SkillToggleBtn.BackgroundColor3 = isAutoSkills and Color3.fromRGB(55,120,210) or Color3.fromRGB(120,60,65); SkillToggleBtn.Text = isAutoSkills and "สกิล ZXCVEB: เปิด" or "สกิล ZXCVEB: ปิด"; SyncSavedState() end)
+AttackToggleBtn.MouseButton1Click:Connect(function() isAutoAttack = not isAutoAttack; AttackToggleBtn.BackgroundColor3 = isAutoAttack and Color3.fromRGB(45,150,85) or Color3.fromRGB(155,48,56); AttackToggleBtn.Text = isAutoAttack and "กดตี + 2 ฮาคิ: เปิด" or "กดตี + 2 ฮาคิ: ปิด"; SyncSavedState(); if isAutoAttack then EnsureBothHaki(true) end end)
 
 local function GetBossStatus()
 	for _, obj in ipairs(Workspace:GetDescendants()) do
@@ -322,17 +385,21 @@ end
 
 task.spawn(function()
 	if not LocalPlayer.Character then LocalPlayer.CharacterAdded:Wait() end
+	EnsureBothHaki(true)
 	local bp = LocalPlayer:WaitForChild("Backpack", 15)
 	for _ = 1, 25 do if (bp and #bp:GetChildren() > 0) or (LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Tool")) then break end; task.wait(0.4) end
 	if not forceNoWeapon and selectedToolName then for _ = 1, 15 do if EquipSelectedWeapon() then break end; task.wait(0.4) end end
 end)
-LocalPlayer.CharacterAdded:Connect(function() if getgenv().JB_SESSION ~= sessionToken then return end; task.wait(1.2); if not forceNoWeapon and selectedToolName then EquipSelectedWeapon() end end)
+LocalPlayer.CharacterAdded:Connect(function() if getgenv().JB_SESSION ~= sessionToken then return end; task.wait(1.2); EnsureBothHaki(true); if not forceNoWeapon and selectedToolName then EquipSelectedWeapon() end end)
 
 task.spawn(function()
 	while ScreenGui.Parent and getgenv().JB_SESSION == sessionToken do
-		if isAutoEnabled and isAutoAttack and not forceNoWeapon and selectedToolName then
-			local st, b = GetBossStatus(); local ch = LocalPlayer.Character; local mr = ch and ch:FindFirstChild("HumanoidRootPart"); local br = b and (b:FindFirstChild("HumanoidRootPart") or b.PrimaryPart or b:FindFirstChildWhichIsA("BasePart"))
-			if st == "ALIVE" and b and mr and br and (mr.Position - br.Position).Magnitude <= 35 then local eq = EquipSelectedWeapon(); if eq then TriggerAttack(eq) end end
+		if isAutoEnabled and isAutoAttack then
+			EnsureBothHaki(false)
+			if not forceNoWeapon and selectedToolName then
+				local st, b = GetBossStatus(); local ch = LocalPlayer.Character; local mr = ch and ch:FindFirstChild("HumanoidRootPart"); local br = b and (b:FindFirstChild("HumanoidRootPart") or b.PrimaryPart or b:FindFirstChildWhichIsA("BasePart"))
+				if st == "ALIVE" and b and mr and br and (mr.Position - br.Position).Magnitude <= 35 then local eq = EquipSelectedWeapon(); if eq then TriggerAttack(eq) end end
+			end
 		end
 		task.wait(ATTACK_DELAY)
 	end
@@ -340,11 +407,11 @@ end)
 
 task.spawn(function()
 	while ScreenGui.Parent and getgenv().JB_SESSION == sessionToken do
-		if isAutoEnabled and isAutoSkills then
+		if isAutoEnabled and isAutoAttack then
 			local st, b = GetBossStatus(); local ch = LocalPlayer.Character; local mr = ch and ch:FindFirstChild("HumanoidRootPart"); local br = b and (b:FindFirstChild("HumanoidRootPart") or b.PrimaryPart or b:FindFirstChildWhichIsA("BasePart"))
 			if st == "ALIVE" and b and mr and br and (mr.Position - br.Position).Magnitude <= 35 then
 				for _, kc in ipairs(SKILL_KEYS) do
-					if not (isAutoEnabled and isAutoSkills and GetBossModel()) or getgenv().JB_SESSION ~= sessionToken then break end
+					if not (isAutoEnabled and isAutoAttack and GetBossModel()) or getgenv().JB_SESSION ~= sessionToken then break end
 					PressSkillKey(kc)
 					task.wait(SKILL_STEP_DELAY)
 				end
@@ -361,7 +428,7 @@ task.spawn(function()
 		if st == "ALIVE" and b then
 			isHopping, bossSeenInServer, forceHopAfterKill = false, true, false
 			TimerLabel.Text = "🎃 บอสเกิดแล้ว! (ห้องเปิดมา " .. FmtTime(age) .. ")"; TimerLabel.TextColor3 = Color3.fromRGB(80,255,120)
-			StatusLabel.Text = "⚔️ เกาะติดตัวบอส (นอนราบตี + สกิล)..."; StatusLabel.TextColor3 = Color3.fromRGB(80,255,120)
+			StatusLabel.Text = "⚔️ เกาะติดตัวบอส (นอนราบตี + 2 ฮาคิ + สกิล)..."; StatusLabel.TextColor3 = Color3.fromRGB(80,255,120)
 			if isAutoEnabled then StartFollowBossProne(b) else StopFollowBoss() end
 		else
 			StopFollowBoss()
