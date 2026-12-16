@@ -19,15 +19,36 @@ local STATE_FILE, ATTACK_DELAY, BOSS_SPAWN_INTERVAL = "JackBossV2State.json", 0.
 local HOLD_BEFORE_HOUR_SEC, POST_HOUR_WAIT_SEC, MIN_FREE_SLOTS, REFRESH_COOLDOWN, SKIP_SAME_ROW_SEC, SCROLL_STEPS, SCROLL_PAUSE = 300, 15, 1, 5.5, 45.0, 6, 0.20
 local SKILL_KEYS = { Enum.KeyCode.Z, Enum.KeyCode.X, Enum.KeyCode.C, Enum.KeyCode.V, Enum.KeyCode.E, Enum.KeyCode.B }
 local SKILL_STEP_DELAY, SKILL_CYCLE_DELAY, HAKI_CHECK_INTERVAL = 0.35, 1.2, 3.0
-local ZOMBIE_NAMES = { "elite zombie", "zombie" }
-local BOSS_NAMES = { "shadow master", "jack o lantern" }
+
+local ZOMBIE_GROUP = { "elite zombie", "zombie" }
+local BOSS_PROFILES = {
+	Jack = { label = "🎃 Jack o lantern [Lv. 10000]", names = { "jack o lantern" } },
+	Shadow = { label = "🌑 Shadow Master [Lv. 1650]", names = { "shadow master" } },
+}
 
 local sessionToken = tick()
 getgenv().JB_SESSION = sessionToken
 
+-- ค่าเริ่มต้นทั้งหมดถูกสั่งปิด (false) จนกว่าผู้เล่นจะกดแล้วเซฟ
 local function LoadSavedState()
-	if type(getgenv().JB_SavedState) == "table" then return getgenv().JB_SavedState end
-	local st = { weapon = nil, isNone = false, autoHop = true, autoZombie = false, autoAttack = true }
+	local st = {
+		weapon = nil,
+		isNone = true,
+		autoBossHop = false,
+		autoZombie = false,
+		autoAttack = false,
+		bossKey = "Shadow",
+	}
+	if type(getgenv().JB_SavedState) == "table" then
+		local g = getgenv().JB_SavedState
+		st.isNone = (g.isNone == true)
+		if not st.isNone and type(g.weapon) == "string" and g.weapon ~= "" then st.weapon = g.weapon end
+		st.autoBossHop = (g.autoBossHop == true)
+		st.autoZombie = (g.autoZombie == true)
+		st.autoAttack = (g.autoAttack == true)
+		if type(g.bossKey) == "string" and BOSS_PROFILES[g.bossKey] then st.bossKey = g.bossKey end
+		return st
+	end
 	if isfile and readfile and isfile(STATE_FILE) then
 		local ok, raw = pcall(readfile, STATE_FILE)
 		if ok and type(raw) == "string" and raw ~= "" then
@@ -35,9 +56,10 @@ local function LoadSavedState()
 			if dOk and type(tbl) == "table" then
 				st.isNone = (tbl.isNone == true)
 				if not st.isNone and type(tbl.weapon) == "string" and tbl.weapon ~= "" then st.weapon = tbl.weapon end
-				if type(tbl.autoHop) == "boolean" then st.autoHop = tbl.autoHop end
-				if type(tbl.autoZombie) == "boolean" then st.autoZombie = tbl.autoZombie end
-				if type(tbl.autoAttack) == "boolean" then st.autoAttack = tbl.autoAttack end
+				st.autoBossHop = (tbl.autoBossHop == true)
+				st.autoZombie = (tbl.autoZombie == true)
+				st.autoAttack = (tbl.autoAttack == true)
+				if type(tbl.bossKey) == "string" and BOSS_PROFILES[tbl.bossKey] then st.bossKey = tbl.bossKey end
 			end
 		end
 	end
@@ -47,9 +69,10 @@ end
 local stRef = LoadSavedState()
 local selectedToolName = (not stRef.isNone and type(stRef.weapon) == "string" and stRef.weapon ~= "") and stRef.weapon or nil
 local forceNoWeapon = (stRef.isNone == true)
-local isAutoHop = (type(stRef.autoHop) == "boolean") and stRef.autoHop or true
-local isAutoZombie = (type(stRef.autoZombie) == "boolean") and stRef.autoZombie or false
-local isAutoAttack = (type(stRef.autoAttack) == "boolean") and stRef.autoAttack or true
+local isAutoBossHop = (stRef.autoBossHop == true)
+local isAutoZombie = (stRef.autoZombie == true)
+local isAutoAttack = (stRef.autoAttack == true)
+local bossKey = BOSS_PROFILES[stRef.bossKey] and stRef.bossKey or "Shadow"
 
 local isHopping, isDropdownOpen, bossSeenInServer, forceHopAfterKill, postHourClock = false, false, false, false, nil
 local lastRefreshClock, lastOpenTryClock, lastBusoTryClock, lastObsTryClock, lastQueueClock = 0, 0, 0, 0, 0
@@ -60,9 +83,10 @@ local function SyncSavedState()
 	local payload = {
 		weapon = selectedToolName,
 		isNone = forceNoWeapon,
-		autoHop = isAutoHop,
+		autoBossHop = isAutoBossHop,
 		autoZombie = isAutoZombie,
 		autoAttack = isAutoAttack,
+		bossKey = bossKey,
 	}
 	getgenv().JB_SavedState = payload
 	if writefile then pcall(writefile, STATE_FILE, HttpService:JSONEncode(payload)) end
@@ -70,6 +94,7 @@ end
 SyncSavedState()
 
 local function QueueSelfForHop(force)
+	if not isAutoBossHop then return end
 	if not force and (os.clock() - lastQueueClock) < 1.5 then return end
 	lastQueueClock = os.clock()
 	SyncSavedState()
@@ -79,7 +104,7 @@ local function QueueSelfForHop(force)
 		pcall(qf, loader)
 	end
 end
-QueueSelfForHop(true)
+if isAutoBossHop then QueueSelfForHop(true) end
 
 local function GetRealServerAge()
 	if cachedBrowserSelfAge and (os.clock() - cachedBrowserClock) <= 20 then return cachedBrowserSelfAge + (os.clock() - cachedBrowserClock) end
@@ -92,10 +117,10 @@ if PlayerGui:FindFirstChild("BossTimerGui") then PlayerGui.BossTimerGui:Destroy(
 local function Corner(p, r) local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, r); c.Parent = p end
 
 local ScreenGui = Instance.new("ScreenGui"); ScreenGui.Name = "BossTimerGui"; ScreenGui.ResetOnSpawn = false; ScreenGui.Parent = PlayerGui
-local MainFrame = Instance.new("Frame"); MainFrame.Size = UDim2.new(0,280,0,278); MainFrame.Position = UDim2.new(0.5,-140,0.05,0); MainFrame.BackgroundColor3 = Color3.fromRGB(25,25,30); MainFrame.BorderSizePixel = 0; MainFrame.Active = true; MainFrame.Draggable = true; MainFrame.Parent = ScreenGui; Corner(MainFrame, 10)
-local TitleLabel = Instance.new("TextLabel"); TitleLabel.Size = UDim2.new(1,0,0,24); TitleLabel.Position = UDim2.new(0,0,0,4); TitleLabel.BackgroundTransparency = 1; TitleLabel.Text = "🎃 Boss + Zombie Auto"; TitleLabel.TextColor3 = Color3.fromRGB(255,165,0); TitleLabel.Font = Enum.Font.GothamBold; TitleLabel.TextSize = 14; TitleLabel.Parent = MainFrame
-local TimerLabel = Instance.new("TextLabel"); TimerLabel.Size = UDim2.new(1,-12,0,20); TimerLabel.Position = UDim2.new(0,6,0,26); TimerLabel.BackgroundTransparency = 1; TimerLabel.Text = "กำลังคำนวณเวลาเซิร์ฟ..."; TimerLabel.TextColor3 = Color3.fromRGB(255,220,120); TimerLabel.Font = Enum.Font.GothamSemibold; TimerLabel.TextSize = 11; TimerLabel.Parent = MainFrame
-local StatusLabel = Instance.new("TextLabel"); StatusLabel.Size = UDim2.new(1,-12,0,24); StatusLabel.Position = UDim2.new(0,6,0,46); StatusLabel.BackgroundTransparency = 1; StatusLabel.Text = "กำลังโหลดตัวละคร..."; StatusLabel.TextColor3 = Color3.new(1,1,1); StatusLabel.Font = Enum.Font.GothamSemibold; StatusLabel.TextSize = 12; StatusLabel.TextWrapped = true; StatusLabel.Parent = MainFrame
+local MainFrame = Instance.new("Frame"); MainFrame.Size = UDim2.new(0,284,0,312); MainFrame.Position = UDim2.new(0.5,-142,0.05,0); MainFrame.BackgroundColor3 = Color3.fromRGB(25,25,30); MainFrame.BorderSizePixel = 0; MainFrame.Active = true; MainFrame.Draggable = true; MainFrame.Parent = ScreenGui; Corner(MainFrame, 10)
+local TitleLabel = Instance.new("TextLabel"); TitleLabel.Size = UDim2.new(1,0,0,24); TitleLabel.Position = UDim2.new(0,0,0,4); TitleLabel.BackgroundTransparency = 1; TitleLabel.Text = BOSS_PROFILES[bossKey].label; TitleLabel.TextColor3 = Color3.fromRGB(255,165,0); TitleLabel.Font = Enum.Font.GothamBold; TitleLabel.TextSize = 13; TitleLabel.Parent = MainFrame
+local TimerLabel = Instance.new("TextLabel"); TimerLabel.Size = UDim2.new(1,-12,0,20); TimerLabel.Position = UDim2.new(0,6,0,26); TimerLabel.BackgroundTransparency = 1; TimerLabel.Text = "รอเปิดใช้งาน..."; TimerLabel.TextColor3 = Color3.fromRGB(255,220,120); TimerLabel.Font = Enum.Font.GothamSemibold; TimerLabel.TextSize = 11; TimerLabel.Parent = MainFrame
+local StatusLabel = Instance.new("TextLabel"); StatusLabel.Size = UDim2.new(1,-12,0,24); StatusLabel.Position = UDim2.new(0,6,0,46); StatusLabel.BackgroundTransparency = 1; StatusLabel.Text = "ปิดอยู่ทั้งหมด (กดเลื่อนเพื่อเปิด)"; StatusLabel.TextColor3 = Color3.fromRGB(210,210,210); StatusLabel.Font = Enum.Font.GothamSemibold; StatusLabel.TextSize = 11; StatusLabel.TextWrapped = true; StatusLabel.Parent = MainFrame
 
 local function MakeSlideRow(yPos, titleText, activeColor)
 	local box = Instance.new("Frame")
@@ -111,7 +136,7 @@ local function MakeSlideRow(yPos, titleText, activeColor)
 	lbl.Position = UDim2.new(0.04, 0, 0, 0)
 	lbl.BackgroundTransparency = 1
 	lbl.Text = titleText
-	lbl.TextColor3 = Color3.fromRGB(220, 220, 220)
+	lbl.TextColor3 = Color3.fromRGB(210, 210, 210)
 	lbl.Font = Enum.Font.GothamBold
 	lbl.TextSize = 11
 	lbl.TextTruncate = Enum.TextTruncate.AtEnd
@@ -145,13 +170,26 @@ local function MakeSlideRow(yPos, titleText, activeColor)
 	return bg, applyVisual
 end
 
-local HopBg, SyncHopSlide = MakeSlideRow(76, "ออโต้ฟาร์มบอส + ย้ายห้อง", Color3.fromRGB(40, 185, 95))
-local ZombieBg, SyncZombieSlide = MakeSlideRow(116, "ฟาร์ม Zombie/Elite (ไม่ย้าย)", Color3.fromRGB(55, 130, 215))
-local AttackBg, SyncAttackSlide = MakeSlideRow(156, "กดตี + เช็กฮาคิ + สกิล", Color3.fromRGB(45, 165, 100))
+local BossHopBg, SyncBossHopSlide = MakeSlideRow(76, "ออโต้บอส + ย้ายห้อง", Color3.fromRGB(115, 70, 210))
+local ZombieBg, SyncZombieSlide = MakeSlideRow(116, "มอน Zombie/Elite (ไม่ย้าย)", Color3.fromRGB(45, 155, 105))
+local AttackBg, SyncAttackSlide = MakeSlideRow(156, "กดตี + เช็กฮาคิ + สกิล", Color3.fromRGB(45, 185, 95))
+
+local BossSwitchBtn = Instance.new("TextButton")
+BossSwitchBtn.Size = UDim2.new(0.92, 0, 0, 30)
+BossSwitchBtn.Position = UDim2.new(0.04, 0, 0, 196)
+BossSwitchBtn.BackgroundColor3 = Color3.fromRGB(48, 42, 68)
+BossSwitchBtn.BorderSizePixel = 0
+BossSwitchBtn.TextColor3 = Color3.new(1, 1, 1)
+BossSwitchBtn.Font = Enum.Font.GothamBold
+BossSwitchBtn.TextSize = 11
+BossSwitchBtn.TextTruncate = Enum.TextTruncate.AtEnd
+BossSwitchBtn.Text = "บอส: " .. BOSS_PROFILES[bossKey].label .. "  ⇄"
+BossSwitchBtn.Parent = MainFrame
+Corner(BossSwitchBtn, 7)
 
 local DropdownBtn = Instance.new("TextButton")
 DropdownBtn.Size = UDim2.new(0.92, 0, 0, 34)
-DropdownBtn.Position = UDim2.new(0.04, 0, 0, 198)
+DropdownBtn.Position = UDim2.new(0.04, 0, 0, 232)
 DropdownBtn.BackgroundColor3 = Color3.fromRGB(38, 38, 48)
 DropdownBtn.BorderSizePixel = 0
 DropdownBtn.TextColor3 = Color3.new(1, 1, 1)
@@ -167,15 +205,28 @@ local ScrollFrame = Instance.new("ScrollingFrame"); ScrollFrame.Size = UDim2.new
 local ListLayout = Instance.new("UIListLayout"); ListLayout.Padding = UDim.new(0,5); ListLayout.SortOrder = Enum.SortOrder.LayoutOrder; ListLayout.Parent = ScrollFrame
 ListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function() ScrollFrame.CanvasSize = UDim2.new(0,0,0,ListLayout.AbsoluteContentSize.Y + 6) end)
 
-SyncHopSlide(isAutoHop, true)
+local function SyncBossTitle()
+	TitleLabel.Text = BOSS_PROFILES[bossKey].label
+	BossSwitchBtn.Text = "บอส: " .. BOSS_PROFILES[bossKey].label .. "  ⇄"
+end
+SyncBossTitle()
+SyncBossHopSlide(isAutoBossHop, true)
 SyncZombieSlide(isAutoZombie, true)
 SyncAttackSlide(isAutoAttack, true)
 
-HopBg.MouseButton1Click:Connect(function()
-	isAutoHop = not isAutoHop
-	SyncHopSlide(isAutoHop, false)
+BossSwitchBtn.MouseButton1Click:Connect(function()
+	bossKey = (bossKey == "Shadow") and "Jack" or "Shadow"
+	bossSeenInServer = false
+	forceHopAfterKill = false
+	SyncBossTitle()
 	SyncSavedState()
-	if isAutoHop then QueueSelfForHop(true) end
+end)
+
+BossHopBg.MouseButton1Click:Connect(function()
+	isAutoBossHop = not isAutoBossHop
+	SyncBossHopSlide(isAutoBossHop, false)
+	SyncSavedState()
+	if isAutoBossHop then QueueSelfForHop(true) end
 end)
 
 ZombieBg.MouseButton1Click:Connect(function()
@@ -357,21 +408,21 @@ local function FindNearestByList(listTbl)
 	return "NONE", nil
 end
 
-local function GetActiveTarget()
-	if isAutoZombie then
-		local zSt, zM = FindNearestByList(ZOMBIE_NAMES)
-		if zSt == "ALIVE" and zM then
-			return "ZOMBIE_ALIVE", zM
-		end
-	end
-	if isAutoHop then
-		local bSt, bM = FindNearestByList(BOSS_NAMES)
-		if bSt == "ALIVE" and bM then
-			return "BOSS_ALIVE", bM
-		elseif bSt == "DEAD" then
-			return "BOSS_DEAD", nil
-		end
-	end
+local function GetActiveBoss()
+	if not isAutoBossHop then return "OFF", nil end
+	return FindNearestByList(BOSS_PROFILES[bossKey].names)
+end
+
+local function GetActiveZombie()
+	if not isAutoZombie then return "OFF", nil end
+	return FindNearestByList(ZOMBIE_GROUP)
+end
+
+local function GetAnyActiveModel()
+	local bSt, bM = GetActiveBoss()
+	if bSt == "ALIVE" and bM then return "BOSS", bM end
+	local zSt, zM = GetActiveZombie()
+	if zSt == "ALIVE" and zM then return "ZOMBIE", zM end
 	return "NONE", nil
 end
 
@@ -383,7 +434,7 @@ end
 local function StartFollowTargetProne(targetModel)
 	if followConn then return end
 	followConn = RunService.Heartbeat:Connect(function()
-		if (not isAutoHop and not isAutoZombie) or getgenv().JB_SESSION ~= sessionToken then StopFollowTarget(); return end
+		if (not isAutoBossHop and not isAutoZombie) or getgenv().JB_SESSION ~= sessionToken then StopFollowTarget(); return end
 		local tgt = (targetModel and targetModel.Parent) and targetModel or nil
 		if not tgt then StopFollowTarget(); return end
 		local thum = tgt:FindFirstChildOfClass("Humanoid")
@@ -488,8 +539,8 @@ local function AutoScrollAndFind()
 		local maxY = math.max(0, sf.AbsoluteCanvasSize.Y - sf.AbsoluteWindowSize.Y)
 		if maxY > 5 then
 			for i = 1, SCROLL_STEPS do
-				if not isAutoHop or getgenv().JB_SESSION ~= sessionToken then return false, nil, nil end
-				local bSt, bM = FindNearestByList(BOSS_NAMES)
+				if not isAutoBossHop or getgenv().JB_SESSION ~= sessionToken then return false, nil, nil end
+				local bSt, bM = GetActiveBoss()
 				if bSt == "ALIVE" and bM then return false, nil, nil end
 				pcall(function() sf.CanvasPosition = Vector2.new(sf.CanvasPosition.X, maxY * (i / SCROLL_STEPS)) end)
 				task.wait(SCROLL_PAUSE); hold, curT, best = ScanBestServerInView(best); if hold then return true, curT, nil end
@@ -500,7 +551,7 @@ local function AutoScrollAndFind()
 	return false, nil, best
 end
 local function HopServer()
-	if isHopping or not isAutoHop or getgenv().JB_SESSION ~= sessionToken then return end
+	if isHopping or not isAutoBossHop or getgenv().JB_SESSION ~= sessionToken then return end
 	QueueSelfForHop(false)
 	isHopping = true
 	local staySelf, leftSelf = ShouldHoldCurrentServer(GetRealServerAge())
@@ -508,8 +559,8 @@ local function HopServer()
 	if not EnsureBrowserOpen() then StatusLabel.Text = "⚠️ กำลังเปิดหน้า Server Browser..."; StatusLabel.TextColor3 = Color3.fromRGB(255, 180, 70); task.wait(0.6); isHopping = false; return end
 	StatusLabel.Text = forceHopAfterKill and "💀 บอสตายแล้ว! กำลังหาห้องใหม่..." or "🔍 เลื่อนหาห้องใกล้ครบ 1 ชม..."; StatusLabel.TextColor3 = Color3.fromRGB(100, 180, 255)
 	local hold, curT, target = AutoScrollAndFind()
-	if not isAutoHop or getgenv().JB_SESSION ~= sessionToken then isHopping = false; return end
-	local bSt, bM = FindNearestByList(BOSS_NAMES)
+	if not isAutoBossHop or getgenv().JB_SESSION ~= sessionToken then isHopping = false; return end
+	local bSt, bM = GetActiveBoss()
 	if bSt == "ALIVE" and bM then isHopping = false; return end
 	if hold then StatusLabel.Text = "⏳ ห้องนี้ (" .. tostring(curT) .. ") รอบอสเกิด!"; StatusLabel.TextColor3 = Color3.fromRGB(255, 220, 90); task.wait(1.2); isHopping = false; return end
 	if target then
@@ -528,26 +579,32 @@ local function HopServer()
 end
 
 task.spawn(function()
-	lastBusoTryClock, lastObsTryClock = 0, 0
-	CheckAndTriggerHakiOnce()
-	local bp = LocalPlayer:WaitForChild("Backpack", 15)
-	for _ = 1, 25 do if (bp and #bp:GetChildren() > 0) or (LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Tool")) then break end; task.wait(0.4) end
-	if not forceNoWeapon and selectedToolName then for _ = 1, 15 do if EquipSelectedWeapon() then break end; task.wait(0.4) end end
+	if isAutoAttack then
+		lastBusoTryClock, lastObsTryClock = 0, 0
+		CheckAndTriggerHakiOnce()
+	end
+	if not forceNoWeapon and selectedToolName then
+		local bp = LocalPlayer:WaitForChild("Backpack", 15)
+		for _ = 1, 25 do if (bp and #bp:GetChildren() > 0) or (LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Tool")) then break end; task.wait(0.4) end
+		for _ = 1, 15 do if EquipSelectedWeapon() then break end; task.wait(0.4) end
+	end
 end)
 LocalPlayer.CharacterAdded:Connect(function()
 	if getgenv().JB_SESSION ~= sessionToken then return end
 	task.wait(1.2)
-	lastBusoTryClock, lastObsTryClock = 0, 0
-	CheckAndTriggerHakiOnce()
+	if isAutoAttack then
+		lastBusoTryClock, lastObsTryClock = 0, 0
+		CheckAndTriggerHakiOnce()
+	end
 	if not forceNoWeapon and selectedToolName then EquipSelectedWeapon() end
 end)
 
 task.spawn(function()
 	while ScreenGui.Parent and getgenv().JB_SESSION == sessionToken do
-		if isAutoAttack and (isAutoHop or isAutoZombie) then
+		if isAutoAttack and (isAutoBossHop or isAutoZombie) then
 			CheckAndTriggerHakiOnce()
 			if not forceNoWeapon and selectedToolName then
-				local _, m = GetActiveTarget()
+				local _, m = GetAnyActiveModel()
 				local ch = LocalPlayer.Character; local mr = ch and ch:FindFirstChild("HumanoidRootPart")
 				local tr = m and (m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart"))
 				if m and mr and tr and (mr.Position - tr.Position).Magnitude <= 35 then
@@ -562,13 +619,13 @@ end)
 
 task.spawn(function()
 	while ScreenGui.Parent and getgenv().JB_SESSION == sessionToken do
-		if isAutoAttack and (isAutoHop or isAutoZombie) then
-			local _, m = GetActiveTarget()
+		if isAutoAttack and (isAutoBossHop or isAutoZombie) then
+			local _, m = GetAnyActiveModel()
 			local ch = LocalPlayer.Character; local mr = ch and ch:FindFirstChild("HumanoidRootPart")
 			local tr = m and (m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart"))
 			if m and mr and tr and (mr.Position - tr.Position).Magnitude <= 35 then
 				for _, kc in ipairs(SKILL_KEYS) do
-					local curKind, curModel = GetActiveTarget()
+					local curKind, curModel = GetAnyActiveModel()
 					if not isAutoAttack or not curModel or getgenv().JB_SESSION ~= sessionToken then break end
 					PressSkillKey(kc)
 					task.wait(SKILL_STEP_DELAY)
@@ -583,10 +640,10 @@ task.spawn(function()
 	task.wait(2.5)
 	while ScreenGui.Parent and getgenv().JB_SESSION == sessionToken do
 		local rem, age = GetRealServerAge() > 0 and GetBossRemainingSec() or 3600, GetRealServerAge()
-		local kind, m = GetActiveTarget()
+		local kind, m = GetAnyActiveModel()
 
 		if m then
-			if kind == "BOSS_ALIVE" then
+			if kind == "BOSS" then
 				isHopping, bossSeenInServer, forceHopAfterKill = false, true, false
 				TimerLabel.Text = "🔥 พบบอส! (ห้องเปิดมา " .. FmtTime(age) .. ")"
 				TimerLabel.TextColor3 = Color3.fromRGB(80, 255, 120)
@@ -601,13 +658,8 @@ task.spawn(function()
 			StartFollowTargetProne(m)
 		else
 			StopFollowTarget()
-			if isAutoZombie then
-				TimerLabel.Text = "🧟 โหมดฟาร์ม Zombie/Elite (ไม่ย้ายห้อง)"
-				TimerLabel.TextColor3 = Color3.fromRGB(150, 205, 255)
-				StatusLabel.Text = "🔍 กำลังหามอน Zombie / Elite Zombie ในห้อง..."
-				StatusLabel.TextColor3 = Color3.fromRGB(220, 220, 220)
-			elseif isAutoHop then
-				local bSt = FindNearestByList(BOSS_NAMES)
+			if isAutoBossHop then
+				local bSt = GetActiveBoss()
 				if bSt == "DEAD" or bossSeenInServer then
 					bossSeenInServer, forceHopAfterKill = false, true
 					StatusLabel.Text = "💀 บอสตายแล้ว! กำลังเปิด Browser หาห้องใหม่..."
@@ -616,11 +668,16 @@ task.spawn(function()
 				TimerLabel.Text = "⏱️ บอสเกิดใน ~" .. FmtTime(rem) .. " (ห้องเปิดมา " .. FmtTime(age) .. ")"
 				TimerLabel.TextColor3 = Color3.fromRGB(255, 220, 120)
 				if not forceHopAfterKill then task.wait(0.5) end
-				if isAutoHop and FindNearestByList(BOSS_NAMES) ~= "ALIVE" then HopServer() end
+				if isAutoBossHop and GetActiveBoss() ~= "ALIVE" then HopServer() end
+			elseif isAutoZombie then
+				TimerLabel.Text = "🧟 มอน Zombie/Elite (ไม่ย้ายห้อง)"
+				TimerLabel.TextColor3 = Color3.fromRGB(150, 205, 255)
+				StatusLabel.Text = "🔍 กำลังหามอน Zombie / Elite Zombie..."
+				StatusLabel.TextColor3 = Color3.fromRGB(220, 220, 220)
 			else
-				TimerLabel.Text = "⏱️ บอสเกิดใน ~" .. FmtTime(rem) .. " (ห้องเปิดมา " .. FmtTime(age) .. ")"
-				TimerLabel.TextColor3 = Color3.fromRGB(220, 220, 220)
-				StatusLabel.Text = "⏸️ ปิดโหมดออโต้อยู่"
+				TimerLabel.Text = "⏸️ ปิดอยู่ทั้งหมด"
+				TimerLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
+				StatusLabel.Text = "กดเลื่อนสวิตช์เพื่อเปิดระบบ"
 				StatusLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
 			end
 		end
