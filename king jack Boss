@@ -22,7 +22,7 @@ local SKILL_STEP_DELAY, SKILL_CYCLE_DELAY = 0.35, 1.2
 local PRONE_HEAD_OFFSET = Vector3.new(0, 5.5, 0)
 
 local JACK_BOSS_NAMES = { "jack o lantern" }
-local SHADOW_BOSS_NAMES = { "shadow master" }
+local SHADOW_BOSS_NAMES = { "shadow master", "shadowboss", "shadow" }
 local ZOMBIE_GROUP = { "elite zombie", "zombie" }
 
 local sessionToken = tick()
@@ -76,6 +76,7 @@ local isHopping, isDropdownOpen, bossSeenInServer, forceHopAfterKill, postHourCl
 local lastRefreshClock, lastOpenTryClock, lastQueueClock = 0, 0, 0
 local cachedBrowserSelfAge, cachedBrowserClock = nil, 0
 local skillCache, recentlyTried, followConn = {}, {}, nil
+local activeFollowedModel = nil
 local hakiPressedThisLife = false
 
 local function SyncSavedState()
@@ -200,13 +201,28 @@ local function TapKeyOnce(kc)
 	end)
 end
 
--- กดฮาคิครั้งเดียว ไม่ต้องเช็กสถานะ
 local function PressHakiOnce()
 	if not isAutoAttack or hakiPressedThisLife then return end
 	hakiPressedThisLife = true
 	TapKeyOnce(Enum.KeyCode.T)
 	task.wait(0.12)
 	TapKeyOnce(Enum.KeyCode.K)
+end
+
+local function StopFollowTarget()
+	activeFollowedModel = nil
+	if followConn then followConn:Disconnect(); followConn = nil end
+	local ch = LocalPlayer.Character; local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if hum then
+		pcall(function()
+			hum.PlatformStand = false
+			hum.AutoRotate = true
+		end)
+	end
+end
+
+local function ResetTargetLock()
+	StopFollowTarget()
 end
 
 SyncJackHopSlide(isAutoJackHop, true)
@@ -217,6 +233,7 @@ SyncAttackSlide(isAutoAttack, true)
 JackHopBg.MouseButton1Click:Connect(function()
 	isAutoJackHop = not isAutoJackHop
 	SyncJackHopSlide(isAutoJackHop, false)
+	ResetTargetLock()
 	SyncSavedState()
 	if isAutoJackHop then QueueSelfForHop(true) end
 end)
@@ -224,12 +241,18 @@ end)
 ShadowBg.MouseButton1Click:Connect(function()
 	isAutoShadow = not isAutoShadow
 	SyncShadowSlide(isAutoShadow, false)
+	ResetTargetLock()
 	SyncSavedState()
+	if isAutoShadow then
+		StatusLabel.Text = "🔍 เปิดฟาร์ม Shadow Master แล้ว กำลังค้นหา..."
+		StatusLabel.TextColor3 = Color3.fromRGB(185, 145, 255)
+	end
 end)
 
 ZombieBg.MouseButton1Click:Connect(function()
 	isAutoZombie = not isAutoZombie
 	SyncZombieSlide(isAutoZombie, false)
+	ResetTargetLock()
 	SyncSavedState()
 end)
 
@@ -315,12 +338,21 @@ local function GetTargetHeadOrAnchor(model)
 	return model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
 end
 
+local function IsValidLivingEnemy(obj)
+	if not obj or not obj:IsA("Model") or obj == LocalPlayer.Character then return false, nil end
+	local hum = obj:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then return false, nil end
+	local anchor = GetTargetHeadOrAnchor(obj)
+	if not anchor then return false, nil end
+	return true, anchor
+end
+
 local function FindNearestByList(listTbl)
 	local ch = LocalPlayer.Character
 	local mr = ch and ch:FindFirstChild("HumanoidRootPart")
 	local anyDead, bestModel, bestDist = false, nil, math.huge
 	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if obj:IsA("Model") and MatchesList(obj.Name, listTbl) then
+		if obj:IsA("Model") and obj ~= ch and MatchesList(obj.Name, listTbl) then
 			local hum = obj:FindFirstChildOfClass("Humanoid")
 			local br = GetTargetHeadOrAnchor(obj)
 			if hum and hum.Health > 0 and br then
@@ -366,27 +398,17 @@ local function GetActiveCombatTarget()
 	return "NONE", nil
 end
 
-local function StopFollowTarget()
-	if followConn then followConn:Disconnect(); followConn = nil end
-	local ch = LocalPlayer.Character; local hum = ch and ch:FindFirstChildOfClass("Humanoid")
-	if hum then
-		pcall(function()
-			hum.PlatformStand = false
-			hum.AutoRotate = true
-		end)
-	end
-end
-
 local function StartFollowTargetProne(targetModel)
-	if followConn then return end
+	if followConn and activeFollowedModel == targetModel then return end
+	if followConn then followConn:Disconnect(); followConn = nil end
+	activeFollowedModel = targetModel
 	followConn = RunService.Heartbeat:Connect(function()
 		if (not isAutoJackHop and not isAutoShadow and not isAutoZombie) or getgenv().JB_SESSION ~= sessionToken then StopFollowTarget(); return end
-		local tgt = (targetModel and targetModel.Parent) and targetModel or nil
+		local tgt = (activeFollowedModel and activeFollowedModel.Parent) and activeFollowedModel or nil
 		if not tgt then StopFollowTarget(); return end
-		local thum = tgt:FindFirstChildOfClass("Humanoid")
-		if not thum or thum.Health <= 0 then StopFollowTarget(); return end
+		local alive, headPart = IsValidLivingEnemy(tgt)
+		if not alive or not headPart then StopFollowTarget(); return end
 		local ch = LocalPlayer.Character; local hum = ch and ch:FindFirstChildOfClass("Humanoid"); local mr = ch and ch:FindFirstChild("HumanoidRootPart")
-		local headPart = GetTargetHeadOrAnchor(tgt)
 		if ch and hum and mr and headPart and hum.Health > 0 then
 			pcall(function()
 				hum.PlatformStand = true
@@ -614,9 +636,9 @@ task.spawn(function()
 				StatusLabel.Text = "⚔️ นอนราบตรงหัว Jack Boss + ย้ายห้อง..."
 				StatusLabel.TextColor3 = Color3.fromRGB(80, 255, 120)
 			elseif kind == "SHADOW_BOSS" then
-				TimerLabel.Text = "🌑 บอส Shadow Master [Lv. 1650]"
+				TimerLabel.Text = "🌑 บอสเงา: " .. m.Name
 				TimerLabel.TextColor3 = Color3.fromRGB(185, 130, 255)
-				StatusLabel.Text = "⚔️ นอนราบตรงหัว Shadow Master..."
+				StatusLabel.Text = "⚔️ นอนราบตรงหัวบอสเงา..."
 				StatusLabel.TextColor3 = Color3.fromRGB(185, 130, 255)
 			else
 				TimerLabel.Text = "🧟 ฟาร์มมอน: " .. m.Name
@@ -644,7 +666,7 @@ task.spawn(function()
 			elseif isAutoShadow then
 				TimerLabel.Text = "🌑 ฟาร์ม Shadow Master (ไม่ย้ายห้อง)"
 				TimerLabel.TextColor3 = Color3.fromRGB(185, 145, 255)
-				StatusLabel.Text = "🔍 กำลังหา Shadow Master [Lv. 1650]..."
+				StatusLabel.Text = "🔍 กำลังหาบอสเงาในแมพ (ยังไม่เกิดหรืออยู่ไกล)..."
 				StatusLabel.TextColor3 = Color3.fromRGB(220, 220, 220)
 			elseif isAutoZombie then
 				TimerLabel.Text = "🧟 มอน Zombie/Elite (ไม่ย้ายห้อง)"
@@ -658,7 +680,7 @@ task.spawn(function()
 				StatusLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
 			end
 		end
-		task.wait(0.25)
+		task.wait(0.15)
 	end
 	StopFollowTarget()
 end)
