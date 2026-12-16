@@ -23,7 +23,7 @@ local PRONE_HEAD_OFFSET = Vector3.new(0, 5.5, 0)
 
 local JACK_BOSS_NAMES = { "jack o lantern" }
 local SHADOW_BOSS_NAMES = { "shadow master", "shadowboss", "shadow" }
-local ZOMBIE_GROUP = { "elite zombie", "zombie" }
+local ZOMBIE_GROUP = { "elite zombie", "zombie", "lv. 1500", "lv. 1550", "lv.1500", "lv.1550", "1500", "1550" }
 
 local sessionToken = tick()
 getgenv().JB_SESSION = sessionToken
@@ -254,6 +254,10 @@ ZombieBg.MouseButton1Click:Connect(function()
 	SyncZombieSlide(isAutoZombie, false)
 	ResetTargetLock()
 	SyncSavedState()
+	if isAutoZombie then
+		StatusLabel.Text = "🔍 เปิดฟาร์ม Zombie/Elite แล้ว กำลังค้นหา..."
+		StatusLabel.TextColor3 = Color3.fromRGB(150, 205, 255)
+	end
 end)
 
 AttackBg.MouseButton1Click:Connect(function()
@@ -331,6 +335,19 @@ local function MatchesList(nameStr, listTbl)
 	return false
 end
 
+local function GetModelLabelText(model, hum)
+	local combined = tostring(model.Name or "")
+	if hum and hum.DisplayName and hum.DisplayName ~= "" then
+		combined = combined .. " " .. tostring(hum.DisplayName)
+	end
+	for _, d in ipairs(model:GetDescendants()) do
+		if d:IsA("TextLabel") and d.Text ~= "" then
+			combined = combined .. " " .. tostring(d.Text)
+		end
+	end
+	return combined
+end
+
 local function GetTargetHeadOrAnchor(model)
 	if not model then return nil end
 	local head = model:FindFirstChild("Head")
@@ -340,6 +357,7 @@ end
 
 local function IsValidLivingEnemy(obj)
 	if not obj or not obj:IsA("Model") or obj == LocalPlayer.Character then return false, nil end
+	if Players:GetPlayerFromCharacter(obj) then return false, nil end
 	local hum = obj:FindFirstChildOfClass("Humanoid")
 	if not hum or hum.Health <= 0 then return false, nil end
 	local anchor = GetTargetHeadOrAnchor(obj)
@@ -352,17 +370,22 @@ local function FindNearestByList(listTbl)
 	local mr = ch and ch:FindFirstChild("HumanoidRootPart")
 	local anyDead, bestModel, bestDist = false, nil, math.huge
 	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if obj:IsA("Model") and obj ~= ch and MatchesList(obj.Name, listTbl) then
+		if obj:IsA("Model") and obj ~= ch and not Players:GetPlayerFromCharacter(obj) then
 			local hum = obj:FindFirstChildOfClass("Humanoid")
-			local br = GetTargetHeadOrAnchor(obj)
-			if hum and hum.Health > 0 and br then
-				local d = mr and (mr.Position - br.Position).Magnitude or 0
-				if d < bestDist then
-					bestDist = d
-					bestModel = obj
+			if hum then
+				local labelText = GetModelLabelText(obj, hum)
+				if MatchesList(labelText, listTbl) then
+					local br = GetTargetHeadOrAnchor(obj)
+					if hum.Health > 0 and br then
+						local d = mr and (mr.Position - br.Position).Magnitude or 0
+						if d < bestDist then
+							bestDist = d
+							bestModel = obj
+						end
+					elseif hum.Health <= 0 then
+						anyDead = true
+					end
 				end
-			elseif hum and hum.Health <= 0 then
-				anyDead = true
 			end
 		end
 	end
@@ -643,7 +666,7 @@ task.spawn(function()
 			else
 				TimerLabel.Text = "🧟 ฟาร์มมอน: " .. m.Name
 				TimerLabel.TextColor3 = Color3.fromRGB(110, 210, 255)
-				StatusLabel.Text = "⚔️ นอนราบตรงหัวมอน (ไม่ย้ายห้อง)..."
+				StatusLabel.Text = "⚔️ นอนราบตรงหัวซอมบี้ (ไม่ย้ายห้อง)..."
 				StatusLabel.TextColor3 = Color3.fromRGB(110, 210, 255)
 			end
 			StartFollowTargetProne(m)
@@ -666,7 +689,7 @@ task.spawn(function()
 			elseif isAutoShadow then
 				TimerLabel.Text = "🌑 ฟาร์ม Shadow Master (ไม่ย้ายห้อง)"
 				TimerLabel.TextColor3 = Color3.fromRGB(185, 145, 255)
-				StatusLabel.Text = "🔍 กำลังหาบอสเงาในแมพ (ยังไม่เกิดหรืออยู่ไกล)..."
+				StatusLabel.Text = "🔍 กำลังหาบอสเงาในแมพ..."
 				StatusLabel.TextColor3 = Color3.fromRGB(220, 220, 220)
 			elseif isAutoZombie then
 				TimerLabel.Text = "🧟 มอน Zombie/Elite (ไม่ย้ายห้อง)"
