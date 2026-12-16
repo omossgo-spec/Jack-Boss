@@ -23,8 +23,14 @@ local PRONE_HEAD_OFFSET = Vector3.new(0, 5.5, 0)
 
 local JACK_BOSS_NAMES = { "jack o lantern" }
 local SHADOW_BOSS_NAMES = { "shadow master", "shadowboss", "shadow" }
-local ZOMBIE_GROUP = { "elite zombie", "zombie" }
-local NPC_IGNORE_WORDS = { "quest", "npc", "shop", "dealer", "seller", "spawn", "set home", "dialogue", "talk" }
+
+-- ชื่อเป๊ะๆ ของมอนซอมบี้ทั้งสองตัว (เทียบตรงตัวกับ Model.Name เท่านั้น)
+local EXACT_ZOMBIE_NAMES = {
+	["zombie"] = true,
+	["elite zombie"] = true,
+	["zombie [lv. 1500]"] = true,
+	["elite zombie [lv. 1550]"] = true,
+}
 
 local sessionToken = tick()
 getgenv().JB_SESSION = sessionToken
@@ -328,44 +334,31 @@ local function RebuildDropdown()
 end
 DropdownBtn.MouseButton1Click:Connect(function() isDropdownOpen = not isDropdownOpen; if isDropdownOpen then RebuildDropdown() end; ListPopup.Visible = isDropdownOpen; DropdownBtn.Text = "อาวุธ: " .. (selectedToolName or "ไม่ถืออาวุธ (ว่าง)") .. "  " .. (isDropdownOpen and "▲" or "▼") end)
 
+local function TrimLower(str)
+	return string.lower((tostring(str or ""):gsub("^%s*(.-)%s*$", "%1")))
+end
+
 local function MatchesList(nameStr, listTbl)
-	local lo = string.lower(tostring(nameStr or ""))
+	local lo = TrimLower(nameStr)
 	for _, pat in ipairs(listTbl) do
 		if string.find(lo, pat, 1, true) then return true end
 	end
 	return false
 end
 
--- กรองทิ้ง NPC รับเควส / ร้านค้า ไม่ให้ไปเกาะผิดตัว
-local function IsQuestOrShopNpc(model, hum)
-	if model:FindFirstChildWhichIsA("ProximityPrompt", true) or model:FindFirstChildWhichIsA("ClickDetector", true) then
-		return true
-	end
-	local combined = string.lower(tostring(model.Name or "") .. " " .. tostring(hum and hum.DisplayName or ""))
-	for _, d in ipairs(model:GetDescendants()) do
-		if d:IsA("TextLabel") and d.Text ~= "" then
-			combined = combined .. " " .. string.lower(tostring(d.Text))
-		end
-	end
-	for _, bad in ipairs(NPC_IGNORE_WORDS) do
-		if string.find(combined, bad, 1, true) then
+local function IsInsideNpcFolder(obj)
+	local cur = obj.Parent
+	while cur and cur ~= Workspace do
+		local n = string.lower(cur.Name)
+		if string.find(n, "npc", 1, true) or string.find(n, "quest", 1, true) or string.find(n, "shop", 1, true) or string.find(n, "dialogue", 1, true) then
 			return true
 		end
+		cur = cur.Parent
+	end
+	if obj:FindFirstChildWhichIsA("ProximityPrompt", true) or obj:FindFirstChildWhichIsA("ClickDetector", true) then
+		return true
 	end
 	return false
-end
-
-local function GetModelLabelText(model, hum)
-	local combined = tostring(model.Name or "")
-	if hum and hum.DisplayName and hum.DisplayName ~= "" then
-		combined = combined .. " " .. tostring(hum.DisplayName)
-	end
-	for _, d in ipairs(model:GetDescendants()) do
-		if d:IsA("TextLabel") and d.Text ~= "" then
-			combined = combined .. " " .. tostring(d.Text)
-		end
-	end
-	return combined
 end
 
 local function GetTargetHeadOrAnchor(model)
@@ -378,6 +371,7 @@ end
 local function IsValidLivingEnemy(obj)
 	if not obj or not obj:IsA("Model") or obj == LocalPlayer.Character then return false, nil end
 	if Players:GetPlayerFromCharacter(obj) then return false, nil end
+	if IsInsideNpcFolder(obj) then return false, nil end
 	local hum = obj:FindFirstChildOfClass("Humanoid")
 	if not hum or hum.Health <= 0 then return false, nil end
 	local anchor = GetTargetHeadOrAnchor(obj)
@@ -390,21 +384,18 @@ local function FindNearestByList(listTbl)
 	local mr = ch and ch:FindFirstChild("HumanoidRootPart")
 	local anyDead, bestModel, bestDist = false, nil, math.huge
 	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if obj:IsA("Model") and obj ~= ch and not Players:GetPlayerFromCharacter(obj) then
+		if obj:IsA("Model") and obj ~= ch and not Players:GetPlayerFromCharacter(obj) and not IsInsideNpcFolder(obj) then
 			local hum = obj:FindFirstChildOfClass("Humanoid")
-			if hum and not IsQuestOrShopNpc(obj, hum) then
-				local labelText = GetModelLabelText(obj, hum)
-				if MatchesList(labelText, listTbl) then
-					local br = GetTargetHeadOrAnchor(obj)
-					if hum.Health > 0 and br then
-						local d = mr and (mr.Position - br.Position).Magnitude or 0
-						if d < bestDist then
-							bestDist = d
-							bestModel = obj
-						end
-					elseif hum.Health <= 0 then
-						anyDead = true
+			if hum and MatchesList(obj.Name, listTbl) then
+				local br = GetTargetHeadOrAnchor(obj)
+				if hum.Health > 0 and br then
+					local d = mr and (mr.Position - br.Position).Magnitude or 0
+					if d < bestDist then
+						bestDist = d
+						bestModel = obj
 					end
+				elseif hum.Health <= 0 then
+					anyDead = true
 				end
 			end
 		end
@@ -412,6 +403,30 @@ local function FindNearestByList(listTbl)
 	if bestModel then return "ALIVE", bestModel end
 	if anyDead then return "DEAD", nil end
 	return "NONE", nil
+end
+
+-- หาเฉพาะตัวที่ Model.Name ตรงเป๊ะกับ "Zombie" หรือ "Elite Zombie"
+local function FindNearestExactZombie()
+	local ch = LocalPlayer.Character
+	local mr = ch and ch:FindFirstChild("HumanoidRootPart")
+	local bestModel, bestDist = nil, math.huge
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj:IsA("Model") and obj ~= ch and not Players:GetPlayerFromCharacter(obj) and not IsInsideNpcFolder(obj) then
+			local exactKey = TrimLower(obj.Name)
+			if EXACT_ZOMBIE_NAMES[exactKey] then
+				local hum = obj:FindFirstChildOfClass("Humanoid")
+				local br = GetTargetHeadOrAnchor(obj)
+				if hum and hum.Health > 0 and br then
+					local d = mr and (mr.Position - br.Position).Magnitude or 0
+					if d < bestDist then
+						bestDist = d
+						bestModel = obj
+					end
+				end
+			end
+		end
+	end
+	return bestModel
 end
 
 local function GetJackBossStatus()
@@ -427,8 +442,7 @@ end
 
 local function GetZombieModel()
 	if not isAutoZombie then return nil end
-	local st, m = FindNearestByList(ZOMBIE_GROUP)
-	return (st == "ALIVE") and m or nil
+	return FindNearestExactZombie()
 end
 
 local function GetActiveCombatTarget()
